@@ -26,7 +26,7 @@ Vigie does no authentication: restrict access to the port with the router's fire
 - DHCP lines of the same dnsmasq log: address changes, `DHCPDECLINE` (address conflict), full ranges
 
 Every change (target down/up, device leaving/returning, Wi-Fi disassociation, mDNS service gone or moved to another host,
-link change, drop or multicast spike, DHCP conflict) goes to a journal of events (5000 kept, saved hourly with the other state).
+link change, drop or multicast spike, DHCP conflict) goes to a journal of events (5000 kept, saved every 5 min when it changed).
 
 ## Usage (NixOS)
 

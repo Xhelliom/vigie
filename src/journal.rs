@@ -124,6 +124,7 @@ pub struct Journal {
     pub mdns: HashMap<String, Svc>,              // instance -> service
     pub mdns_hosts: HashMap<String, String>,     // host.local -> IPv4
     pub mdns_types: Vec<String>,                 // types queried
+    saved: (usize, f64, usize),                  // signature of the journal last saved
 }
 
 pub static J: LazyLock<Mutex<Journal>> = LazyLock::new(Default::default);
@@ -167,13 +168,28 @@ pub fn init() {
         while j.events.len() > MAX_EVENTS {
             j.events.pop_front();
         }
+        j.saved = signature(&j);
     }
     let e = lock();
     j.dhcp_ip = e.devices.iter().filter_map(|(m, d)| Some((m.to_lowercase(), d.ip.clone()?))).collect();
 }
 
+/// What changes when the journal changes: length, then time and text of the last event (a Wi-Fi twin enriches it in place).
+fn signature(j: &Journal) -> (usize, f64, usize) {
+    j.events.back().map_or((0, 0.0, 0), |e| (j.events.len(), e.ts, e.detail.len()))
+}
+
+/// Saves the journal if it changed since the last save (called every 5 min: at most 5 min lost on a restart or power cut).
 pub fn save() {
-    let data = serde_json::to_vec(&jlock().events);
+    let data = {
+        let mut j = jlock();
+        let sig = signature(&j);
+        if sig == j.saved {
+            return;
+        }
+        j.saved = sig;
+        serde_json::to_vec(&j.events)
+    };
     if let Ok(data) = data {
         let path = format!("{}/events.json", cfg().state_dir);
         let tmp = format!("{path}.tmp");
@@ -613,6 +629,9 @@ mod tests {
         wifi_event(&mut j, m, "phone", "assoc via ap (wl2.1, rssi -71 dBm)", false, 103.0);
         wifi_event(&mut j, m, "phone", "disassoc via ap (wl2.1)", true, 110.0);
         assert_eq!(j.events.len(), 3);
+        let sig = signature(&j);
+        wifi_event(&mut j, m, "phone", "disassoc via ap (wl2.1, reason (8), rssi -60 dBm)", true, 111.0);
+        assert_ne!(signature(&j), sig, "a twin enriching the last event counts as a change");
         assert_eq!(j.events[0].detail, "disassoc via ap (wl2.1, Disassociated because ... (8))");
     }
 

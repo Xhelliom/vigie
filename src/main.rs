@@ -510,6 +510,7 @@ fn sampler() {
     let mut prev_ct: HashMap<String, u64> = HashMap::new();
     let mut prev_t = now();
     let mut last_save = prev_t;
+    let mut last_journal = prev_t;
     let mut step = 0u32;
     loop {
         thread::sleep(Duration::from_secs(5));
@@ -567,8 +568,11 @@ fn sampler() {
         read_leases();
         if t - last_save > 3600.0 {
             save_state();
-            journal::save();
             last_save = t;
+        }
+        if t - last_journal > 300.0 {
+            journal::save();
+            last_journal = t;
         }
     }
 }
