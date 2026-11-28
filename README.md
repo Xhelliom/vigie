@@ -18,6 +18,15 @@ Vigie does no authentication: restrict access to the port with the router's fire
 - `/proc/net/arp`: devices present right now, and static addresses (present without a DHCP lease)
 - `ip -j addr`, `/sys/class/net/*/{operstate,speed}`: networks, link state and speed; `ip -6 neigh`, `ip -6 route`: IPv6 neighbours and delegated prefix
 - `ping` (every 30 s): latency of the WAN gateway and of the `probes` targets; `systemctl is-active`: service state
+- watched targets (`watch`, every 30 s): ping and a TCP connection to each port, 24 h kept
+- presence of every LAN device (every 30 s): a one-byte UDP datagram to port 9 makes the kernel check the neighbour, `ip -4 neigh` gives the answer (no process per device)
+- `/sys/class/net/*/carrier_changes` and drop/missed/multicast counters, per minute over 24 h
+- mDNS (UDP 5353, `mdns`): services announced on the LAN, and a query per LAN interface every minute
+- syslog over UDP (`syslog`): lines from e.g. Wi-Fi access points; (dis)associations (Asuswrt `wlceventd`, hostapd) become events
+- DHCP lines of the same dnsmasq log: address changes, `DHCPDECLINE` (address conflict), full ranges
+
+Every change (target down/up, device leaving/returning, Wi-Fi disassociation, mDNS service gone or moved to another host,
+link change, drop or multicast spike, DHCP conflict) goes to a journal of events (5000 kept, saved hourly with the other state).
 
 ## Usage (NixOS)
 
@@ -42,6 +51,10 @@ services.vigie = {
   # Names per IP, in addition to those derived from dnsmasq (dhcp-host "mac,ip,name", host-record "name,ip")
   # names = { "192.0.2.10" = "nas"; };
   # dhcp = [ "lan,192.168.1.100,192.168.1.199" ];  # default: derived from services.dnsmasq.settings.dhcp-range
+  # Checked every 30 s: ping + TCP ports
+  # watch = { nas = "192.0.2.10:443,2049"; speaker = "192.0.2.84:8009"; };
+  # mdns = true;  # needs UDP sport/dport 5353 accepted on the LAN interfaces
+  # syslog = "192.0.2.1:514";  syslogFrom = [ "192.0.2.45" ];  # e.g. Wi-Fi access points
 };
 ```
 
@@ -56,6 +69,10 @@ services.vigie = {
 | `services` | `[ "dnsmasq" "unbound" "nftables" ]` | systemd units shown |
 | `knownDomains` | common NTP domains | expected-traffic suffixes |
 | `names` | `{ }` | fallback names per IP |
+| `watch` | `{ }` | targets `name = "ip[:port,port]"` checked every 30 s (at most 32, 8 ports each) |
+| `mdns` | `true` | follow mDNS services (UDP 5353) |
+| `syslog` | `""` (off) | `address:port` of the syslog receiver (UDP) |
+| `syslogFrom` | `[ ]` | IPs allowed to send syslog (default: the local `networks`) |
 
 The page is a grid (key figures, WAN traffic from 5 min to 30 days, alerts, a sortable and filterable device table,
 DNS in three panels). Domains are grouped by main domain, expected traffic is folded away, and clicking a device or a domain
@@ -75,7 +92,13 @@ Everything is read-only, unauthenticated, and nothing spawns a process per reque
 | `GET /api/status` | full status (see below) |
 | `GET /api/history?p=1h\|24h\|30d` | `{"end","step","unit","rx":[…],"tx":[…]}`: WAN throughput, oldest first, `end` = time of the last point. `1h`: 5 s step, in B/s, with `latencies` (`[{"name","target","ms":[…]}]`, 30 s step, `null` = no answer); `24h`: per-minute averages, in B/s; `30d`: vnstat daily totals, in bytes. Invalid `p`: 400 |
 | `GET /api/domain?d=…` | card of a domain and its subdomains over 24 h: `{"domain","queries_24h","first_seen","clients":[{ip,name,n}…20],"subs":[[d,n]…20],"per_hour":[24]}`. `d`: 1 to 253 characters `[a-z0-9._-]`, otherwise 400 |
-| `GET /api/device?ip=…` | card of a device: `{"ip","name","queries_24h","per_hour","groups","expected","ads","threats","blocked":[{domain,list,n}]}` (`per_hour`: 24 hourly buckets, the last = the hour just elapsed) |
+| `GET /api/events?since=&kind=&q=&bad=1&limit=` | journal, newest first: `[{"ts","kind","key","subject","detail","bad"}]`; `kind` among `watch presence wifi mdns link dhcp` |
+| `GET /api/watch` | watched targets: state, ping, ports, `availability_24h`, `strip` (288 buckets of 5 min: 1 fine, 0 a failure, null unknown) |
+| `GET /api/mdns` | mDNS services: `instance`, `stype`, `name` (TXT `fn`), `host`, `ip`, `port`, `first_seen`, `last_seen` |
+| `GET /api/links` | per interface: carrier changes, drops, missed, errors, multicast over 24 h, and the last hour per minute |
+| `GET /api/syslog?q=&since=&limit=` | syslog lines received, newest first |
+| `POST /mcp` | MCP server (see below) |
+| `GET /api/device?ip=…` | card of a device: `{"ip","name","queries_24h","per_hour","groups","expected","ads","threats","blocked":[{domain,list,n}],"presence":{online,since,changes_24h,strip},"events":[…]}` (`per_hour`: 24 hourly buckets, the last = the hour just elapsed) |
 
 `/api/status` top-level keys: `now`, `system` (`uptime`, `load`, `memory{total,available}`, `temperature`, `blocklists{threats,ads,ip}`), `interfaces` (per interface: `rx`, `tx`, `state`, `speed`, `errors`, `drops`), `wan`,
 `wan_totals{day,month}`, `devices[]`, `networks[]` (IPv6 LAN prefixes have `"family":6`), `ipv6{prefix,wan[]}`, `static_ips[]`, `health{latencies,services,lists_updated}`, `top_talkers[]`, `dns`, `no_dns[]`.
@@ -123,3 +146,15 @@ MIT.
 - Limits: a SLAAC/privacy address the router has never exchanged a packet with has no neighbour entry, so it appears under its own address (until it does); a device with no IPv4 lease or ARP entry (IPv6-only, or a MAC that differs between interfaces) also stays under its IPv6 addresses. Mappings are cached (8192 entries max) so rotated privacy addresses keep their device while their connections live.
 - Link-local (`fe80::/10`) and multicast traffic is not counted. The IPv6 prefixes of the non-WAN interfaces are local automatically (the delegated prefix may change) and shown as "Networks" cards.
 - The WAN header shows the delegated prefix when it is visible as an `unreachable` route (a global /48 to /63; dhcpcd/odhcp6c may not install one), else the WAN's global address.
+
+## MCP
+
+Vigie is also an MCP server (Model Context Protocol, "Streamable HTTP" transport, no session): `POST /mcp` on the same port.
+Read-only tools: `overview`, `events`, `devices`, `device`, `watch`, `mdns_services`, `link_stats`, `syslog`, `domain`.
+
+```sh
+claude mcp add --transport http vigie http://<router>:8080/mcp
+```
+
+Like the page, it has no authentication: keep the port reachable from the LAN only. Requests carrying an `Origin` header
+(i.e. coming from a web page) are refused, so that a site opened in a LAN browser cannot query it.

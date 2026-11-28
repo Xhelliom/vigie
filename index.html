@@ -217,6 +217,14 @@
     .halos { display:none; }
     .pan, .tile, dialog { backdrop-filter:none; -webkit-backdrop-filter:none; background:var(--surface); }
   }
+  /* E: watched targets, journal, mDNS services */
+  @media (min-width:1100px) { .w-watch, .w-events { grid-column:span 6 !important; } }
+  @media (min-width:1400px) { .w-watch { grid-column:span 4 !important; } .w-events { grid-column:span 5 !important; } .w-mdns { grid-column:span 3 !important; } }
+  .strip { display:block; width:100%; height:8px; margin-top:5px; border-radius:2px; overflow:hidden; }
+  .strip .s1 { fill:var(--ok); opacity:.6; } .strip .s0 { fill:var(--crit); } .strip .sn { fill:var(--line); }
+  .port { display:inline-block; margin-right:6px; } .port.ko { color:var(--crit); font-weight:600; }
+  .ek { display:inline-block; min-width:76px; margin-right:6px; padding:0 7px; border-radius:999px; font-size:11.5px; font-weight:600; text-align:center; border:1px solid var(--line); color:var(--muted); }
+  .ek.bad { color:var(--crit); border-color:currentColor; }
   #lang { font:inherit; font-size:12px; padding:2px 8px; border-radius:999px; border:1px solid var(--line); background:none; color:var(--muted); cursor:pointer; }
   h3 b, h4 b, .leg b { font-weight:inherit; }
 </style></head>
@@ -260,6 +268,11 @@
   <section class="pan side" id="networks-p"><h3><b data-i18n="networks"></b> <span id="n-net"></span></h3><div class="networks" id="networks"></div>
     <h4 data-i18n="links"></h4><div class="links-wrap"><table class="links"><tbody id="interfaces"></tbody></table></div></section>
 
+  <section class="pan w-watch" id="s-watch"><h3><b data-i18n="watched"></b> <span id="n-watch"></span></h3><p data-i18n="watched_help"></p><ul id="watch"></ul></section>
+  <section class="pan w-events" id="s-events"><h3><b data-i18n="journal"></b> <span id="n-events"></span></h3>
+    <div class="chips" id="ekinds" role="group" data-i18n-aria="filters"></div><ul id="events"></ul></section>
+  <section class="pan w-mdns" id="s-mdns"><h3><b data-i18n="mdns"></b> <span id="n-mdns"></span></h3><ul id="mdns"></ul></section>
+
   <section class="pan dns1" id="s-clients"><h3><b data-i18n="who_asks"></b> <span id="total-dns"></span></h3><ul id="clients"></ul></section>
   <section class="pan dns2" id="s-domains"><h3><b data-i18n="domains_req"></b> <span>24 h</span></h3><ul id="domains"></ul>
     <details class="expected"><summary><span data-i18n="expected_traffic"></span> <span class="count" id="n-expected"></span></summary><ul id="expected"></ul></details>
@@ -277,6 +290,8 @@
     <h4><b data-i18n="queries_per_hour"></b> <span>24 h</span></h4><div id="c-hours"><div class="mini fb"></div></div>
     <h4><b id="c-t1"></b> <span>24 h</span></h4><ul id="c-domains"></ul>
     <h4><b id="c-t2"></b> <span>24 h</span></h4><ul id="c-blocked"></ul>
+    <div id="c-life"><h4><b data-i18n="presence"></b> <span id="c-pres-n"></span></h4><div id="c-pres"></div>
+    <h4><b data-i18n="journal"></b></h4><ul id="c-events"></ul></div>
   </div>
 </dialog>
 
@@ -314,6 +329,11 @@ const D = {
     first_seen: "First seen {0} · {1}", first_seen_on: "First seen on {0}", ad_label: "advertising", mal_label: "malicious domain",
     chart_aria: "WAN traffic, peak ↓ {0} ↑ {1}", no_data: "No data yet",
     u_B: "B", u_K: "KiB", u_M: "MiB", u_G: "GiB",
+    watched: "Watched", watched_help: "Ping and TCP ports every 30 s; bar: 24 h in 5 min steps.", journal: "Journal", mdns: "mDNS services", presence: "Presence",
+    ek_all: "All", ek_bad: "Problems", ek_watch: "Watch", ek_presence: "Presence", ek_wifi: "Wi-Fi", ek_mdns: "mDNS", ek_link: "Link", ek_dhcp: "DHCP",
+    up_n: "{0} up of {1}", avail: "{0}% over 24 h", w_down_alert: "{0} does not answer", bad_hour: "{0} in the last hour", "w_problem": "network problem|network problems",
+    no_watch: "No target: set services.vigie.watch", no_events: "No events", no_mdns: "No service seen", "w_cut": "cut|cuts", "w_drop": "drop|drops", day24: "24 h: {0}",
+    "w_change": "change|changes", "w_event": "event|events", no_answer_port: "closed", seen_at: "seen {0}",
   },
   fr: {
     search_ph: "Rechercher ( / )", search_aria: "Rechercher un appareil ou un domaine", connecting: "Connexion…", lang_switch: "Changer de langue",
@@ -346,7 +366,32 @@ const D = {
     first_seen: "Premier vu {0} · {1}", first_seen_on: "Premier vu le {0}", ad_label: "publicité", mal_label: "domaine malveillant",
     chart_aria: "Trafic WAN, pic ↓ {0} ↑ {1}", no_data: "Pas encore de données",
     u_B: "o", u_K: "Kio", u_M: "Mio", u_G: "Gio",
+    watched: "Surveillés", watched_help: "Ping et ports TCP toutes les 30 s ; barre : 24 h par pas de 5 min.", journal: "Journal", mdns: "Services mDNS", presence: "Présence",
+    ek_all: "Tout", ek_bad: "Problèmes", ek_watch: "Surveillance", ek_presence: "Présence", ek_wifi: "Wi-Fi", ek_mdns: "mDNS", ek_link: "Lien", ek_dhcp: "DHCP",
+    up_n: "{0} en marche sur {1}", avail: "{0} % sur 24 h", w_down_alert: "{0} ne répond pas", bad_hour: "{0} dans l'heure", "w_problem": "problème réseau|problèmes réseau",
+    no_watch: "Aucune cible : régler services.vigie.watch", no_events: "Aucun événement", no_mdns: "Aucun service vu", "w_cut": "coupure|coupures", "w_drop": "perte|pertes", day24: "24 h : {0}",
+    "w_change": "changement|changements", "w_event": "événement|événements", no_answer_port: "fermé", seen_at: "vu à {0}",
   },
+};
+// Event details come from the server in English: French versions of the fixed phrases
+const WIFI = {en: {assoc: "associated", reassoc: "reassociated", disassoc: "disassociated", deauth: "deauthenticated"}, fr: {assoc: "associé", reassoc: "réassocié", disassoc: "dissocié", deauth: "désauthentifié"}};
+const FR_DETAIL = [
+  [/^ping answers again$/, "le ping répond de nouveau"], [/^ping no longer answers$/, "le ping ne répond plus"],
+  [/^port (\d+) open again$/, "port $1 de nouveau ouvert"], [/^port (\d+) no longer answers$/, "le port $1 ne répond plus"],
+  [/^(\S+) back on the network$/, "$1 de retour sur le réseau"], [/^(\S+) left the network$/, "$1 a quitté le réseau"],
+  [/^(\S+) is answered by another MAC \((.*)\)$/, "$1 répond avec une autre MAC ($2)"],
+  [/^link changed (\d+) time\(s\), now (\S+)(?: at (\d+) Mb\/s)?$/, (m, n, st, sp) => `le lien a changé ${n} fois, maintenant ${st}${sp ? ` à ${sp} Mb/s` : ""}`],
+  [/^in 1 min: (\d+) multicast packets, (\d+) dropped, (\d+) missed$/, "en 1 min : $1 paquets multicast, $2 perdus, $3 ratés"],
+  [/^(\S+) withdrawn \(goodbye\)$/, "$1 retiré (annonce de départ)"], [/^(\S+) appeared \((.*)\)$/, "$1 apparu ($2)"],
+  [/^(\S+) no longer answers \((.*)\)$/, "$1 ne répond plus ($2)"], [/^port (\d+) -> (\d+)$/, "port $1 → $2"], [/^moved (\S+) -> (\S+)$/, "déplacé de $1 vers $2"],
+  [/^address changed (\S+) -> (\S+)$/, "adresse changée : $1 → $2"], [/^declined (\S+): address already in use on the network$/, "a refusé $1 : adresse déjà utilisée sur le réseau"],
+  [/^refused (\S+) \((.*)\)$/, "$1 refusée ($2)"], [/^no address available in the range$/, "plus aucune adresse libre dans la plage"],
+];
+const detail = ev => {
+  const w = /^(disassoc|reassoc|assoc|deauth) via (.*)$/.exec(ev.detail);
+  if (w) return `${WIFI[lang][w[1]]} via ${w[2]}`;
+  if (lang === "fr") for (const [re, to] of FR_DETAIL) if (re.test(ev.detail)) return ev.detail.replace(re, to);
+  return ev.detail;
 };
 const LOC = {en: "en-GB", fr: "fr-FR"};
 let lang = "en";
@@ -372,7 +417,7 @@ const who = x => x.ip ? `<button type="button" class="who" data-ip="${esc(x.ip)}
 const domBtn = d => `<button type="button" class="who" data-d="${esc(d)}">${dom(d)}</button>`;
 const ipn = ip => ip ? ip.split(".").reduce((a, c) => a * 256 + +c, 0) : 0;
 // UI preferences, kept in the browser (never blocking); the search box is not saved
-const ui = {per: "5m", sort: {k: "state", d: 1}, filt: [], lim: {}, open: {}, tab: "new", all: false, q: ""};
+const ui = {per: "5m", sort: {k: "state", d: 1}, filt: [], lim: {}, open: {}, tab: "new", all: false, q: "", ek: "all"};
 try { Object.assign(ui, JSON.parse(localStorage.getItem("vigie") || "{}"), {q: ""}); } catch (err) {}
 if (!PER_OK(ui.per)) ui.per = "5m";
 function PER_OK(p) { return ["5m", "1h", "24h", "30d"].includes(p); }
@@ -382,7 +427,7 @@ let head = () => t("connecting"), upd = () => "";
 const paintHead = () => { $("state").textContent = head(); $("updated").textContent = upd(); };
 
 // Rewrites a zone only if it changed, giving focus back to the button that had it
-const KEYS = ["f", "plus", "o", "ip", "tt"];
+const KEYS = ["f", "plus", "o", "ip", "tt", "ek"];
 function put(id, h) {
   const el = $(id);
   if (el._h === h) return;
@@ -396,7 +441,7 @@ const search = () => ui.q.trim().toLowerCase();
 function list(id, rows, empty = t("nothing"), raw) {
   const f = raw ? "" : search(), all = f ? rows.filter(r => (r.t || "").toLowerCase().includes(f)) : rows;
   const open = raw || ui.lim[id], shown = open ? all : all.slice(0, 8), rest = all.length - shown.length;
-  put(id, all.length ? shown.map(r => `<li${r.f != null ? ` class="bar" style="--f:${r.f.toFixed(3)}"` : ""}><div class="p one" title="${esc(r.t)}">${r.a}${r.sub ? `<small>${r.sub}</small>` : ""}</div><span class="v">${r.v ?? ""}</span></li>`).join("")
+  put(id, all.length ? shown.map(r => `<li${r.f != null ? ` class="bar" style="--f:${r.f.toFixed(3)}"` : ""}><div class="p${r.wrap ? "" : " one"}" title="${esc(r.t)}">${r.a}${r.sub ? `<small>${r.sub}</small>` : ""}</div><span class="v">${r.v ?? ""}</span></li>`).join("")
     + (raw ? "" : rest > 0 ? `<li class="plus"><button data-plus="${id}">${t("show_more", fmt(rest))}</button></li>` : open && all.length > 8 ? `<li class="plus"><button data-plus="${id}">${t("collapse")}</button></li>` : "")
     : `<li class="empty">${f ? t("no_results") : empty}</li>`);
 }
@@ -427,6 +472,10 @@ async function deviceCard(ip) {
     groups("c-domains", f.groups, t("no_queries"), 1);
     list("c-blocked", f.blocked.map(x => ({a: x.list === "threats" ? `<span class="threat">${dom(x.domain)}</span>` : dom(x.domain), t: x.domain,
       sub: x.list === "threats" ? t("mal_label") : t("ad_label"), v: pl(x.n, "times")})), t("nothing_blocked"), 1);
+    $("c-life").hidden = false;
+    $("c-pres-n").textContent = f.presence ? t("day24", pl(f.presence.changes_24h, "change")) : "";
+    $("c-pres").innerHTML = f.presence ? strip(f.presence.strip) : `<p class="muted">–</p>`;
+    list("c-events", f.events.map(evRow), t("no_events"), 1);
     openCard(ip);
   } catch (err) { /* vigie unreachable: the header already says so */ }
 }
@@ -448,6 +497,7 @@ async function domainCard(dm) {
     mini("c-hours", f.per_hour, 1);
     list("c-domains", f.subs.map(([x, n]) => ({a: dom(x), t: x, v: fmt(n)})), t("no_queries"), 1);
     list("c-blocked", f.clients.map(x => ({a: who(x), t: x.ip, v: pl(x.n, "query")})), t("nobody"), 1);
+    $("c-life").hidden = true;
     openCard("");
   } catch (err) { /* same */ }
 }
@@ -461,6 +511,7 @@ document.addEventListener("click", ev => {
   else if (bt?.dataset.plus) { ui.lim[bt.dataset.plus] = !ui.lim[bt.dataset.plus]; save(); render(); }
   else if (bt?.dataset.f) { const k = bt.dataset.f; ui.filt = ui.filt.includes(k) ? ui.filt.filter(x => x !== k) : [...ui.filt, k]; save(); render(); }
   else if (bt?.dataset.o) { ui.tab = bt.dataset.o; save(); render(); }
+  else if (bt?.dataset.ek) { ui.ek = bt.dataset.ek; save(); render(); }
   else if (bt?.id === "more-all") { ui.all = !ui.all; save(); render(); }
   else if (bt && bt.parentElement.dataset.k) { const k = bt.parentElement.dataset.k; ui.sort = ui.sort.k === k ? {k, d: -ui.sort.d} : {k, d: ["name", "ip", "mac", "network"].includes(k) ? 1 : -1}; save(); render(); }
   else if (al) {
@@ -576,6 +627,9 @@ function alerts(e) {
   if (s.temperature > 75) al.push([1, t("temp_high", fmt(s.temperature)), "footer"]);
   err0 ??= Object.fromEntries(Object.entries(e.interfaces).map(([i, x]) => [i, x.errors]));
   for (const [i, x] of Object.entries(e.interfaces)) if (x.errors > (err0[i] ?? x.errors)) al.push([1, t("if_errors", esc(i), fmt(x.errors - err0[i])), "networks-p"]);
+  for (const w of W) if (w.up === false) al.push([1, t("w_down_alert", esc(w.name)), "s-watch"]);
+  const bh = EV.filter(x => x.bad && e.now - x.ts < 3600).length;
+  if (bh) al.push([2, t("bad_hour", pl(bh, "problem")), "s-events"]);
   const nv = e.devices.filter(x => x.is_new).length;
   if (nv) al.push([2, t("new_week", pl(nv, "new_device")), "devices", "new"]);
   return al.sort((a, c) => a[0] - c[0]);
@@ -659,7 +713,8 @@ function render() {
       ${r.range ? `<div class="gauge${p >= .9 ? " full" : ""}" style="--f:${Math.min(p, 1).toFixed(3)}"><i></i></div><p>${t("dhcp_used", fmt(Math.round(p * 100)))}</p>` : `<p>${t("no_dhcp")}</p>`}`}</div>`;
   }).join(""));
   put("interfaces", Object.entries(e.interfaces).map(([i, x]) => `<tr><td><i class="pt ${x.state === "up" ? "ok" : x.state === "down" && i === e.wan ? "ko" : ""}"></i>${esc(i)}<span class="sr"> ${esc(tr("st_", x.state))}</span></td>`
-    + `<td class="num">${x.speed ? speed(x.speed) : x.state === "down" ? t("down") : ""}</td><td class="num">↓ ${rate(x.rx)}</td><td class="num">↑ ${rate(x.tx)}</td><td class="num muted">${x.errors ? pl(x.errors, "error") : ""}</td></tr>`).join(""));
+    + `<td class="num">${x.speed ? speed(x.speed) : x.state === "down" ? t("down") : ""}</td><td class="num">↓ ${rate(x.rx)}</td><td class="num">↑ ${rate(x.tx)}</td><td class="num muted">${x.errors ? pl(x.errors, "error") : ""}</td>`
+    + `<td class="num muted">${x.day && (x.day.carrier_changes || x.day.drops + x.day.missed) ? t("day24", [x.day.carrier_changes ? pl(x.day.carrier_changes, "cut") : "", x.day.drops + x.day.missed ? pl(x.day.drops + x.day.missed, "drop") : ""].filter(Boolean).join(", ")) : ""}</td></tr>`).join(""));
 
   $("total-dns").textContent = pl(d.queries_24h, "query");
   const fc = share(d.clients, x => x.n);
@@ -678,10 +733,49 @@ function render() {
   put("tabs", Object.entries(TABS).map(([k, [l, n]]) => `<button role="tab" data-o="${k}" aria-selected="${ui.tab === k}">${l} ${fmt(n)}</button>`).join(""));
   list("tab-list", TABS[ui.tab][2], TABS[ui.tab][3]);
 
+  renderLife(e);
   $("sys").textContent = t("sys", fmt(s.load[0], 2), bytes(s.memory.available), bytes(s.memory.total)) + (s.temperature ? ` · ${fmt(s.temperature)} °C` : "");
   $("lists").textContent = t("footer", fmt(s.uptime / 86400, 1), nb(s.blocklists.threats), nb(s.blocklists.ads), nb(s.blocklists.ip));
 }
 
+// 24 h strip (5 min buckets): 1 fine, 0 a failure, null unknown; runs of equal values merged
+function strip(a) {
+  if (!a || !a.length) return "";
+  let h = "";
+  for (let i = 0, j; i < a.length; i = j) { for (j = i; j < a.length && a[j] === a[i]; j++); h += `<rect x="${i}" width="${j - i}" height="8" class="s${a[i] ?? "n"}"/>`; }
+  return `<svg class="strip" viewBox="0 0 ${a.length} 8" preserveAspectRatio="none" aria-hidden="true">${h}</svg>`;
+}
+const whenStr = ts => (S && S.now - ts > 86400 ? dateStr(ts) + " " : "") + hm(ts);
+const evRow = x => ({a: `<span class="ek${x.bad ? " bad" : ""}">${esc(t("ek_" + x.kind))}</span>${esc(x.subject)}`, sub: esc(detail(x)), v: whenStr(x.ts), wrap: 1,
+  t: `${x.kind} ${x.subject} ${x.key} ${x.detail}`});
+let W = [], EV = [], MD = []; // watched targets, journal, mDNS services: re-read every 30 s
+function renderLife(e) {
+  const up = W.filter(w => w.up).length;
+  $("n-watch").textContent = W.length ? t("up_n", fmt(up), fmt(W.length)) : "";
+  list("watch", W.map(w => {
+    const ms = w.ping.ms != null ? fmt(w.ping.ms, w.ping.ms < 10 ? 1 : 0) + " ms" : t("no_answer");
+    const ports = w.ports.map(p => `<span class="port${p.up === false ? " ko" : ""}">${p.port} ${p.up === false ? t("no_answer_port") : p.up ? "✓" : "…"}</span>`).join("");
+    return {a: `<i class="pt ${w.up ? "ok" : w.up === false ? "ko" : ""}"></i>${esc(w.name)}`, sub: `<span class="mono">${esc(w.ip)}</span> · ${ports}ping ${ms}${strip(w.strip)}`,
+      v: w.availability_24h != null ? t("avail", fmt(w.availability_24h * 100, w.availability_24h < 1 ? 1 : 0)) : "", t: `${w.name} ${w.ip}`};
+  }), t("no_watch"));
+  const kinds = ["all", "bad", "watch", "presence", "wifi", "mdns", "link", "dhcp"];
+  if (!kinds.includes(ui.ek)) ui.ek = "all";
+  put("ekinds", kinds.map(k => `<button data-ek="${k}" aria-pressed="${ui.ek === k}">${t("ek_" + k)}</button>`).join(""));
+  const evs = EV.filter(x => ui.ek === "all" || (ui.ek === "bad" ? x.bad : x.kind === ui.ek));
+  $("n-events").textContent = pl(evs.length, "event");
+  list("events", evs.map(evRow), t("no_events"));
+  const short = ty => ty.replace(/^_/, "").replace(/\._(tcp|udp)\.local$/, "");
+  const ms = [...MD].sort((a, c) => short(a.stype).localeCompare(short(c.stype)) || (a.name || a.instance).localeCompare(c.name || c.instance));
+  $("n-mdns").textContent = fmt(ms.length);
+  list("mdns", ms.map(x => ({a: esc(x.name || x.instance.split("._")[0]), sub: `${esc(short(x.stype))} · <span class="mono">${esc(x.ip || "")}${x.port ? ":" + x.port : ""}</span>`,
+    v: t("seen_at", hm(x.last_seen)), t: `${x.name || ""} ${x.instance} ${x.ip || ""}`})), t("no_mdns"));
+}
+async function slow() {
+  try {
+    const [w, ev, md] = await Promise.all(["watch", "events?limit=500", "mdns"].map(async p => { const r = await fetch("api/" + p); if (!r.ok) throw r; return r.json(); }));
+    W = w; EV = ev; MD = md; render();
+  } catch (err) { /* the header already says when vigie is unreachable */ }
+}
 let last = null, latT = 0;
 async function refresh() {
   try {
@@ -724,8 +818,9 @@ let running = false;
 function start() {
   running = true;
   load1h().then(() => { refresh(); setInterval(() => document.hidden || refresh(), 5000); });
+  slow(); setInterval(() => document.hidden || slow(), 30000);
 }
-document.addEventListener("visibilitychange", () => { if (document.hidden) return; if (running) load1h().then(refresh); else start(); });
+document.addEventListener("visibilitychange", () => { if (document.hidden) return; if (running) { load1h().then(refresh); slow(); } else start(); });
 if (!document.hidden) start();
 </script>
 </body>

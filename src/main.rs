@@ -6,9 +6,16 @@
 //! - dnsmasq query log (/run, in memory): who asks for what, blocked and new domains
 //! - dnsmasq DHCP leases: devices, and an alert on new ones
 //!
+//! - over time (journal.rs, mdns.rs): watched targets, presence of every device, link counters, Wi-Fi events
+//!   received over syslog, DHCP events, mDNS services; served as a journal of events, and over MCP (mcp.rs)
+//!
 //! The DNS log is only kept as 24 h aggregates, in memory.
 //! IPv6: flows and queries are attributed to the device of the same MAC (neighbour table -> MAC -> IPv4 lease/ARP),
 //! an address with no known MAC is shown as is.
+mod journal;
+mod mcp;
+mod mdns;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -398,6 +405,10 @@ fn read_dns_log(mut position: u64) -> u64 {
         let mut guard = lock();
         let e = &mut *guard;
         for l in text.lines() {
+            if let Some((op, args)) = journal::parse_dhcp(l) {
+                journal::on_dhcp(e, op, &args);
+                continue;
+            }
             match parse_dns_log(l.trim_end()) {
                 Some(Event::Query { client, domain }) => {
                     let c = device_key(e, client);
@@ -556,6 +567,7 @@ fn sampler() {
         read_leases();
         if t - last_save > 3600.0 {
             save_state();
+            journal::save();
             last_save = t;
         }
     }
@@ -924,8 +936,13 @@ fn device_card(ip: &str) -> Value {
     }
     let (expected, groups) = split_expected(&per_domain);
     let blocked: Vec<_> = e.blocked.iter().filter(|b| b.1 == ip).collect();
+    let mac = e.devices.iter().find(|(_, d)| d.ip.as_deref() == Some(ip)).map(|(m, _)| m.to_lowercase())
+        .or_else(|| e.mac_ip.iter().find(|(_, i)| *i == ip).map(|(m, _)| m.clone())).unwrap_or_default();
+    let j = journal::jlock();
     json!({
         "ip": ip, "name": name, "queries_24h": total, "per_hour": per_hour,
+        "presence": journal::presence_json(&j, &mac),
+        "events": j.events.iter().rev().filter(|v| v.key == mac || v.key == ip).take(20).collect::<Vec<_>>(),
         "groups": groups, "expected": expected,
         "ads": blocked.iter().filter(|b| b.3 == "ads").count(),
         "threats": blocked.iter().filter(|b| b.3 == "threats").count(),
@@ -1104,10 +1121,20 @@ fn status() -> Value {
     let mut threats: Vec<_> = threats.into_iter().collect();
     threats.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
 
+    let interfaces: BTreeMap<_, _> = {
+        let j = journal::jlock();
+        e.if_rates.iter().map(|(i, &(rx, tx))| {
+            let mut l = link(i, rx, tx);
+            if let Some(s) = journal::link_sums(&j, i) {
+                l["day"] = json!({"carrier_changes": s[0], "drops": s[1], "missed": s[2], "errors": s[3]});
+            }
+            (i, l)
+        }).collect()
+    };
     json!({
         "now": t,
         "system": system,
-        "interfaces": e.if_rates.iter().map(|(i, &(rx, tx))| (i, link(i, rx, tx))).collect::<BTreeMap<_, _>>(),
+        "interfaces": interfaces,
         "wan": cfg().wan,
         "wan_totals": wan_totals,
         "devices": devices.iter().map(|(m, a, is_new)| {
@@ -1167,20 +1194,65 @@ fn param<'a>(path: &'a str, key: &str) -> Option<&'a str> {
 fn serve(mut s: TcpStream) {
     let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
-    let mut r = BufReader::new((&s).take(16384));
+    let mut r = BufReader::new((&s).take(16384 + 65536)); // headers, then at most 64 KiB of body (MCP)
     let mut request = String::new();
     if r.read_line(&mut request).is_err() {
         return;
     }
+    let (mut length, mut origin) = (0usize, false);
     loop {
         let mut h = String::new();
         if r.read_line(&mut h).map_or(true, |n| n == 0 || h.trim().is_empty()) {
             break;
         }
+        if let Some((k, v)) = h.split_once(':') {
+            if k.eq_ignore_ascii_case("content-length") {
+                length = v.trim().parse().unwrap_or(usize::MAX);
+            }
+            origin |= k.eq_ignore_ascii_case("origin");
+        }
     }
     let mut words = request.split_whitespace();
+    let json_ok = |s: &mut TcpStream, v: Value| respond(s, "200 OK", "application/json", v.to_string().as_bytes());
+    let num = |path: &str, k: &str| param(path, k).and_then(|v| v.parse::<f64>().ok());
+    let text = |path: &str, k: &str| param(path, k).map(|v| v.replace('+', " ").replace("%20", " ")).filter(|v| !v.is_empty());
     match (words.next(), words.next()) {
+        // MCP: a browser page (any site) carries an Origin header, an MCP client does not: refused, against DNS rebinding
+        (Some("POST"), Some("/mcp")) if origin => respond(&mut s, "403 Forbidden", "text/plain", b"Origin not allowed"),
+        (Some("POST"), Some("/mcp")) => {
+            if length > 65536 {
+                return respond(&mut s, "413 Payload Too Large", "text/plain", b"too large");
+            }
+            let mut body = vec![0; length];
+            if r.read_exact(&mut body).is_err() {
+                return respond(&mut s, "400 Bad Request", "text/plain", b"incomplete body");
+            }
+            match mcp::handle(&body) {
+                Some(v) => json_ok(&mut s, v),
+                None => respond(&mut s, "202 Accepted", "text/plain", b""),
+            }
+        }
+        (Some(_), Some("/mcp")) => respond(&mut s, "405 Method Not Allowed", "text/plain", b"POST only (no SSE stream)"),
         (Some("GET"), Some("/api/status")) => respond(&mut s, "200 OK", "application/json", status().to_string().as_bytes()),
+        (Some("GET"), Some(path)) if path == "/api/events" || path.starts_with("/api/events?") => {
+            let since = num(path, "since").unwrap_or(0.0);
+            let limit = num(path, "limit").unwrap_or(300.0).clamp(1.0, 5000.0) as usize;
+            let v = journal::events_json(&journal::jlock(), since, param(path, "kind"), text(path, "q").as_deref(), param(path, "bad") == Some("1"), limit);
+            json_ok(&mut s, v)
+        }
+        (Some("GET"), Some("/api/watch")) => { let v = journal::watch_json(&journal::jlock(), None); json_ok(&mut s, v) }
+        (Some("GET"), Some("/api/links")) => { let v = journal::links_json(&journal::jlock(), None); json_ok(&mut s, v) }
+        (Some("GET"), Some("/api/mdns")) => {
+            let j = journal::jlock();
+            let v = json!(j.mdns.iter().map(|(i, x)| { let mut o = json!(x); o["instance"] = json!(i); o }).collect::<Vec<_>>());
+            drop(j);
+            json_ok(&mut s, v)
+        }
+        (Some("GET"), Some(path)) if path == "/api/syslog" || path.starts_with("/api/syslog?") => {
+            let limit = num(path, "limit").unwrap_or(200.0).clamp(1.0, 2000.0) as usize;
+            let v = journal::syslog_json(&journal::jlock(), text(path, "q").as_deref(), num(path, "since").unwrap_or(0.0), limit);
+            json_ok(&mut s, v)
+        }
         (Some("GET"), Some(path)) if path.starts_with("/api/history?") => {
             match param(path, "p").and_then(history) {
                 Some(h) => respond(&mut s, "200 OK", "application/json", h.to_string().as_bytes()),
@@ -1218,9 +1290,13 @@ fn main() {
     let c = cfg();
     fs::create_dir_all(&c.state_dir).expect("state directory");
     load_state();
+    journal::init();
     thread::spawn(sampler);
     thread::spawn(probes);
     thread::spawn(track_vnstat);
+    thread::spawn(journal::monitor);
+    thread::spawn(journal::syslog);
+    thread::spawn(mdns::run);
     let listener = TcpListener::bind(&c.listen).unwrap_or_else(|e| panic!("cannot listen on {}: {e}", c.listen));
     for stream in listener.incoming().flatten() {
         thread::spawn(move || serve(stream));

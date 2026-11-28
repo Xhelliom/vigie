@@ -61,6 +61,38 @@ in
       example = [ "pool.ntp.org" "cache.nixos.org" "github.com" "home.example" ];
       description = "Suffixes of expected traffic (subdomains included), kept apart from the domain ranking.";
     };
+    watch = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = { };
+      example = { nas = "192.0.2.10:443,2049"; speaker = "192.0.2.84:8009"; gateway = "192.0.2.1"; };
+      description = ''
+        Targets checked every 30 s, as name = "ip[:port,port...]" (IPv6 as "[addr]:port"; names without spaces):
+        ping, and a TCP connection to each port (at most 8). A target with ports is up when all of them answer,
+        without ports when it answers ping. Kept 24 h; changes go to the journal.
+      '';
+    };
+    mdns = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Follow the services announced over mDNS on the LAN interfaces (listens on UDP 5353, and queries each LAN once a minute).
+        The firewall must accept UDP from source or destination port 5353 on those interfaces.
+      '';
+    };
+    syslog = lib.mkOption {
+      type = lib.types.str;
+      default = "";
+      example = "192.0.2.1:514";
+      description = ''
+        Address:port where vigie receives syslog over UDP (empty: off), e.g. from Wi-Fi access points: their association and
+        disassociation lines become journal events. Open the port in the firewall to the senders only.
+      '';
+    };
+    syslogFrom = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = "IPs allowed to send syslog (default: any address within `networks`).";
+    };
     names = lib.mkOption {
       type = lib.types.attrsOf lib.types.str;
       default = { };
@@ -88,6 +120,10 @@ in
         VIGIE_SERVICES = lib.concatStringsSep " " cfg.services;
         VIGIE_KNOWN_DOMAINS = lib.concatStringsSep " " cfg.knownDomains;
         VIGIE_NAMES = lib.concatStringsSep " " (lib.mapAttrsToList (ip: name: "${ip}=${name}") (autoNames // cfg.names));
+        VIGIE_WATCH = lib.concatStringsSep " " (lib.mapAttrsToList (name: target: "${name}=${target}") cfg.watch);
+        VIGIE_MDNS = if cfg.mdns then "1" else "0";
+        VIGIE_SYSLOG = cfg.syslog;
+        VIGIE_SYSLOG_FROM = lib.concatStringsSep " " cfg.syslogFrom;
       };
       serviceConfig = {
         ExecStart = "${self.packages.${pkgs.system}.default}/bin/vigie";
