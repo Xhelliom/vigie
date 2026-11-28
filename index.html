@@ -208,6 +208,9 @@
     td.name { max-width:none; grid-column:1 / 3; grid-row:1; } td.d { grid-column:3; grid-row:1; }
     td.ip { grid-column:1; grid-row:2; } td.nw { grid-column:2; grid-row:2; } td.seen { grid-column:3; grid-row:2; }
     td.q, td.b { display:none; }
+    /* tiles: the mini curve goes under the text, which gets the whole width */
+    .tile { height:auto; min-height:112px; } .tile p, .m2 p { max-width:none; white-space:normal; }
+    .tile .mini { position:static; width:100%; height:22px; margin-top:6px; }
     .beacon small, #sys { display:none; }
     dialog { width:100vw; max-width:100vw; height:100dvh; max-height:100dvh; border-radius:0; }
   }
