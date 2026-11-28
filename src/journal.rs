@@ -481,10 +481,25 @@ pub fn syslog() {
         });
         let mut j = jlock();
         if let (Some((a, mac, detail)), Some((who, ap))) = (wifi, names) {
-            let bad = a == "disassoc" || a == "deauth";
-            j.push("wifi", &mac, &who, format!("{a} via {ap}{}", if detail.is_empty() { String::new() } else { format!(" ({detail})") }), bad);
+            let text = format!("{a} via {ap}{}", if detail.is_empty() { String::new() } else { format!(" ({detail})") });
+            wifi_event(&mut j, &mac, &who, &text, a == "disassoc" || a == "deauth", now());
         }
         push_capped(&mut j.syslog, (now(), ip, line), MAX_SYSLOG);
+    }
+}
+
+/// Asuswrt logs each (dis)association several times (wlceventd and hostapd): the same device, action and access point
+/// within 5 s make one event, with the most detailed text (reason, signal).
+fn wifi_event(j: &mut Journal, mac: &str, who: &str, text: &str, bad: bool, t: f64) {
+    let head = |s: &str| s.split(" (").next().unwrap_or("").to_string();
+    let twin = j.events.iter_mut().rev().take_while(|e| t - e.ts < 5.0).find(|e| e.kind == "wifi" && e.key == mac && head(&e.detail) == head(text));
+    match twin {
+        Some(e) => {
+            if text.len() > e.detail.len() {
+                e.detail = text.into();
+            }
+        }
+        None => j.push("wifi", mac, who, text.into(), bad),
     }
 }
 
@@ -587,6 +602,15 @@ mod tests {
         assert!(parse_wifi("dnsmasq: something else").is_none());
         assert_eq!(strip_pri("<30>Nov 28 x"), "Nov 28 x");
         assert_eq!(strip_pri("<x>y"), "<x>y");
+        let mut j = Journal::default();
+        let m = "ba:09:53:82:a3:5a";
+        wifi_event(&mut j, m, "phone", "disassoc via ap (wl2.1)", true, 100.0);
+        wifi_event(&mut j, m, "phone", "disassoc via ap (wl2.1, Disassociated because ... (8))", true, 101.0);
+        wifi_event(&mut j, m, "phone", "disassoc via ap (wl2.1)", true, 102.0);
+        wifi_event(&mut j, m, "phone", "assoc via ap (wl2.1, rssi -71 dBm)", false, 103.0);
+        wifi_event(&mut j, m, "phone", "disassoc via ap (wl2.1)", true, 110.0);
+        assert_eq!(j.events.len(), 3);
+        assert_eq!(j.events[0].detail, "disassoc via ap (wl2.1, Disassociated because ... (8))");
     }
 
     #[test]
