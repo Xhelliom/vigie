@@ -134,7 +134,10 @@ pub fn jlock() -> MutexGuard<'static, Journal> {
 
 impl Journal {
     pub fn push(&mut self, kind: &str, key: &str, subject: &str, detail: String, bad: bool) {
-        let ev = Ev { ts: now(), kind: kind.into(), key: key.into(), subject: subject.into(), detail, bad };
+        self.push_at(now(), kind, key, subject, detail, bad);
+    }
+    pub fn push_at(&mut self, ts: f64, kind: &str, key: &str, subject: &str, detail: String, bad: bool) {
+        let ev = Ev { ts, kind: kind.into(), key: key.into(), subject: subject.into(), detail, bad };
         push_capped(&mut self.events, ev, MAX_EVENTS);
     }
 }
@@ -499,7 +502,7 @@ fn wifi_event(j: &mut Journal, mac: &str, who: &str, text: &str, bad: bool, t: f
                 e.detail = text.into();
             }
         }
-        None => j.push("wifi", mac, who, text.into(), bad),
+        None => j.push_at(t, "wifi", mac, who, text.into(), bad),
     }
 }
 
