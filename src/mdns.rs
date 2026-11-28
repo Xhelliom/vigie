@@ -263,10 +263,13 @@ pub fn run() {
     }
     loop {
         let types = jlock().mdns_types.clone();
-        let names: Vec<&str> = std::iter::once(ENUM).chain(types.iter().map(String::as_str)).collect();
-        let q = query(&names);
-        for s in &senders {
-            let _ = s.send_to(&q, SocketAddrV4::new(GROUP, 5353));
+        // one question per packet: a unicast ("legacy") answer must fit in 512 bytes, responders drop what does not
+        for name in std::iter::once(ENUM).chain(types.iter().map(String::as_str)) {
+            let q = query(&[name]);
+            for s in &senders {
+                let _ = s.send_to(&q, SocketAddrV4::new(GROUP, 5353));
+            }
+            thread::sleep(Duration::from_millis(50));
         }
         thread::sleep(Duration::from_secs(60));
         expire(&mut jlock(), now());
