@@ -61,6 +61,32 @@ in
       example = [ "pool.ntp.org" "cache.nixos.org" "github.com" "home.example" ];
       description = "Suffixes of expected traffic (subdomains included), kept apart from the domain ranking.";
     };
+    publicDomains = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "example-cdn.example" ];
+      description = ''
+        Privacy mode: suffixes that may be named (subdomains included), in addition to `knownDomains`, the blocked domains and
+        the built-in list of shared infrastructure (CDNs, clouds, OS services, ads).
+      '';
+    };
+    privacy = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Privacy mode: the page, the API and the MCP tools only count the domains that say what someone visits, without naming them.
+        A button on the page (or `reveal=1`, `reveal_private`) names them on request. `false`: always named.
+      '';
+    };
+    uplinks = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "wwan0" "usb0" ];
+      description = ''
+        Backup uplink interfaces (second line, 4G router, tethered phone), besides `wan`. Vigie then shows which one carries the
+        default route, journals each change, pings through each of them, and keeps their traffic per day and per device for 31 days.
+      '';
+    };
     watch = lib.mkOption {
       type = lib.types.attrsOf lib.types.str;
       default = { };
@@ -119,6 +145,9 @@ in
         VIGIE_PROBES = lib.concatStringsSep " " cfg.probes;
         VIGIE_SERVICES = lib.concatStringsSep " " cfg.services;
         VIGIE_KNOWN_DOMAINS = lib.concatStringsSep " " cfg.knownDomains;
+        VIGIE_PUBLIC_DOMAINS = lib.concatStringsSep " " cfg.publicDomains;
+        VIGIE_PRIVACY = if cfg.privacy then "1" else "0";
+        VIGIE_UPLINKS = lib.concatStringsSep " " cfg.uplinks;
         VIGIE_NAMES = lib.concatStringsSep " " (lib.mapAttrsToList (ip: name: "${ip}=${name}") (autoNames // cfg.names));
         VIGIE_WATCH = lib.concatStringsSep " " (lib.mapAttrsToList (name: target: "${name}=${target}") cfg.watch);
         VIGIE_MDNS = if cfg.mdns then "1" else "0";

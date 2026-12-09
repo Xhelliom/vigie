@@ -48,6 +48,9 @@ services.vigie = {
   # services = [ "dnsmasq" "unbound" "nftables" ];  # systemd units shown
   # Expected traffic, kept apart from the domain ranking (default: common NTP domains)
   # knownDomains = [ "pool.ntp.org" "cache.nixos.org" "home.example" ];
+  # privacy = true;  # default: the domains that say what someone visits are counted, not named
+  # publicDomains = [ "example-cdn.example" ];  # may be named, on top of knownDomains and the built-in infrastructure list
+  # uplinks = [ "wwan0" "usb0" ];  # backup uplinks besides wan: active one, pings, traffic per day and per device
   # Names per IP, in addition to those derived from dnsmasq (dhcp-host "mac,ip,name", host-record "name,ip")
   # names = { "192.0.2.10" = "nas"; };
   # dhcp = [ "lan,192.168.1.100,192.168.1.199" ];  # default: derived from services.dnsmasq.settings.dhcp-range
@@ -68,6 +71,9 @@ services.vigie = {
 | `probes` | `[ "1.1.1.1" ]` | ping targets for Internet latency |
 | `services` | `[ "dnsmasq" "unbound" "nftables" ]` | systemd units shown |
 | `knownDomains` | common NTP domains | expected-traffic suffixes |
+| `privacy` | `true` | privacy mode (see below) |
+| `publicDomains` | `[ ]` | suffixes that may be named in privacy mode, besides `knownDomains` and the built-in list |
+| `uplinks` | `[ ]` | backup uplink interfaces besides `wan` (see below) |
 | `names` | `{ }` | fallback names per IP |
 | `watch` | `{ }` | targets `name = "ip[:port,port]"` checked every 30 s (at most 32, 8 ports each) |
 | `mdns` | `true` | follow mDNS services (UDP 5353) |
@@ -101,7 +107,7 @@ Everything is read-only, unauthenticated, and nothing spawns a process per reque
 | `GET /api/device?ip=…` | card of a device: `{"ip","name","queries_24h","per_hour","groups","expected","ads","threats","blocked":[{domain,list,n}],"presence":{online,since,changes_24h,strip},"events":[…]}` (`per_hour`: 24 hourly buckets, the last = the hour just elapsed) |
 
 `/api/status` top-level keys: `now`, `system` (`uptime`, `load`, `memory{total,available}`, `temperature`, `blocklists{threats,ads,ip}`), `interfaces` (per interface: `rx`, `tx`, `state`, `speed`, `errors`, `drops`), `wan`,
-`wan_totals{day,month}`, `devices[]`, `networks[]` (IPv6 LAN prefixes have `"family":6`), `ipv6{prefix,wan[]}`, `static_ips[]`, `health{latencies,services,lists_updated}`, `top_talkers[]`, `dns`, `no_dns[]`.
+`uplink`, `uplinks[]`, `shapers[]`, `privacy{enabled,revealed}`, `wan_totals{day,month}`, `devices[]`, `networks[]` (IPv6 LAN prefixes have `"family":6`), `ipv6{prefix,wan[]}`, `static_ips[]`, `health{latencies,services,lists_updated}`, `top_talkers[]`, `dns`, `no_dns[]`.
 
 Notes:
 
@@ -110,6 +116,32 @@ Notes:
 - `dns.new_groups`: up to 12 `{"domain","n","last"}`, the new domains of the last 24 h grouped by main domain
 - `devices[]` and `static_ips[]`: `rate` (B/s), `queries` and `blocked` over 24 h, `network`
 - the `127.0.0.0/8` client or an address of the router is named `router`; a device is only "new" from one hour after vigie's first start, for 7 days
+
+## Privacy mode
+
+On by default: vigie is there to watch the network, not the people on it. A domain is named only when it is expected traffic
+(`knownDomains`), shared infrastructure (a built-in list of CDNs, clouds, OS services and ad networks, extended by `publicDomains`),
+technical, or blocked by a list. Every other domain is counted but not named: `dns.private` and the `private` key of a device card
+give `{"n": queries, "domains": distinct}`, `dns.new_private` counts the new ones, `no_dns[].to` is `null`, and the card of such a
+domain answers 403.
+
+The page has a button to name them for the time it stays open (not remembered). The API takes `reveal=1` on `/api/status`,
+`/api/device` and `/api/domain`; the MCP tools `device` and `domain` take `reveal_private`. `privacy = false` names everything, always.
+This is discretion, not access control: whoever reaches the port can ask for `reveal=1`.
+
+## Backup uplinks
+
+With `uplinks` set, `/api/status` also carries `uplink` (the interface of the default route with the lowest metric) and `uplinks[]`:
+`name`, `backup`, `active`, `ping{ms,avg_1h,loss_1h}` (a ping through that interface every 30 s, also in `health.latencies` and in
+`/api/history?p=1h` under the interface name), and for a backup uplink `today{rx,tx}`, `days_30{rx,tx}` and `devices[]`
+(`ip`, `name`, `bytes` over 30 days). The WAN tiles and chart follow the uplink in use, and each change goes to the journal (kind `link`).
+
+- Days are UTC days, and the 30 days are rolling: this is not the billing period of a data plan.
+- Totals come from the interface counters. Per-device figures are sampled from live connections every 5 s while the backup uplink is
+  the way out: the last seconds of a flow are missed, so they add up to a little less than the total.
+
+`shapers[]` lists the CAKE qdiscs found by `tc` (any interface, no option needed): `dev`, `rate` (B/s), `bytes`, `drops`, `backlog`,
+`delay_ms` and `peak_ms` (worst tin).
 
 Memory added: WAN series of 720 points (5 s) + 1440 points (minute) + 120 latency points per probe (8 probes max), `seen_domains` capped at 20,000 entries.
 
@@ -128,12 +160,15 @@ Memory added: WAN series of 720 points (5 s) + 1440 points (minute) + 120 latenc
 | `VIGIE_PROBES` | `1.1.1.1` | ping targets for Internet latency |
 | `VIGIE_SERVICES` | `dnsmasq unbound nftables` | monitored systemd units |
 | `VIGIE_KNOWN_DOMAINS` | common NTP domains (`pool.ntp.org`, `time.google.com`…) | expected-traffic suffixes, space-separated |
+| `VIGIE_PRIVACY` | `1` | `0` turns the privacy mode off |
+| `VIGIE_PUBLIC_DOMAINS` | none | suffixes that may be named in privacy mode, space-separated |
+| `VIGIE_UPLINKS` | none | backup uplink interfaces, space-separated |
 | `VIGIE_NAMES` | none (the module derives them from dnsmasq) | fallback names `ip=name`, space-separated |
 | `STATE_DIRECTORY` | `/var/lib/vigie` | state directory (provided by systemd) |
 
 ## State files
 
-Vigie keeps `domains.json` and `devices.json` in the state directory (saved hourly). Older versions wrote `domaines.json` and `appareils.json`:
+Vigie keeps `domains.json` and `devices.json` in the state directory (saved hourly), and `usage.json` (backup uplinks, every 5 min). Older versions wrote `domaines.json` and `appareils.json`:
 if the new file does not exist yet, the old one is read (and the old field names `premier`, `nom`, `vu` are still understood), so history survives the upgrade.
 
 ## License

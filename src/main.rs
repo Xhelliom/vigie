@@ -48,7 +48,18 @@ struct Config {
     services: Vec<String>,
     known: Vec<String>,            // "expected" domain suffixes, kept apart from the ranking
     names: HashMap<String, String>, // ip -> name, fallback when the DHCP lease has none
+    uplinks: Vec<String>,          // backup uplinks (second line, tethered phone...), besides the WAN
+    public: Vec<String>,           // domain suffixes that stay visible in privacy mode
+    privacy: bool,                 // hide the other domains unless asked
 }
+
+/// Infrastructure shared by everything (CDNs, clouds, OS services, telemetry, ads): says nothing about what someone reads.
+const INFRA: &str = "gstatic.com googleapis.com googleusercontent.com gvt1.com gvt2.com 1e100.net google-analytics.com \
+    googletagmanager.com googlesyndication.com doubleclick.net app-measurement.com crashlytics.com firebaseio.com android.com \
+    icloud.com mzstatic.com apple-dns.net aaplimg.com cdn-apple.com push.apple.com windowsupdate.com msftconnecttest.com \
+    msftncsi.com msedge.net azureedge.net azure.com windows.net trafficmanager.net amazonaws.com cloudfront.net a2z.com \
+    amazon.dev amazon-adsystem.com akamai.net akamaiedge.net akamaihd.net akadns.net edgekey.net edgesuite.net fastly.net \
+    fastlylb.net cloudflare.com cloudflare.net cloudflare-dns.com ntp.org letsencrypt.org digicert.com ring.com";
 
 /// Common time domains: the only "expected" traffic known by default.
 const NTP: &str = "pool.ntp.org time.cloudflare.com time.google.com time.apple.com time.windows.com time.nist.gov ntp.ubuntu.com";
@@ -82,6 +93,9 @@ fn cfg() -> &'static Config {
         services: env("VIGIE_SERVICES", "dnsmasq unbound nftables").split_whitespace().map(String::from).collect(),
         known: env("VIGIE_KNOWN_DOMAINS", NTP).split_whitespace().map(|d| d.trim_matches('.').to_lowercase()).collect(),
         names: parse_names(&env("VIGIE_NAMES", "")),
+        uplinks: env("VIGIE_UPLINKS", "").split_whitespace().filter(|u| *u != env("VIGIE_WAN", "enp1s0")).map(String::from).collect(),
+        public: format!("{INFRA} {}", env("VIGIE_PUBLIC_DOMAINS", "")).split_whitespace().map(|d| d.trim_matches('.').to_lowercase()).collect(),
+        privacy: env("VIGIE_PRIVACY", "1") != "0",
     })
 }
 
@@ -98,6 +112,18 @@ fn parse_names(s: &str) -> HashMap<String, String> {
 fn is_known(d: &str, suffixes: &[String]) -> bool {
     let d = d.trim_end_matches('.');
     suffixes.iter().any(|s| d.strip_suffix(s.as_str()).is_some_and(|r| r.is_empty() || r.ends_with('.')))
+}
+
+/// Privacy mode: a domain that may be named (expected traffic or shared infrastructure). The rest is only counted.
+fn is_public_domain(d: &str) -> bool {
+    is_known(d, &cfg().known) || is_known(d, &cfg().public)
+}
+
+/// Removes the entries `keep` refuses from a domain counter -> what was hidden: `{"n": queries, "domains": distinct}`.
+fn hide_private(m: &mut HashMap<&str, usize>, keep: impl Fn(&str) -> bool) -> Value {
+    let (mut n, mut c) = (0, 0);
+    m.retain(|d, k| keep(d) || { n += *k; c += 1; false });
+    json!({"n": n, "domains": c})
 }
 
 /// Main domain: last two labels, three if the second-to-last is a short suffix (`bbc.co.uk`).
@@ -162,6 +188,23 @@ struct Device {
     last_seen: Option<f64>,
 }
 
+/// Traffic of a backup uplink over one UTC day; `devices`: bytes per device while it was the way out.
+#[derive(Serialize, Deserialize, Default)]
+struct UsageDay {
+    day: u64,
+    rx: u64,
+    tx: u64,
+    devices: HashMap<String, u64>,
+}
+
+/// The bucket of `day` (the last one), created if needed; 31 days kept.
+fn usage_day(days: &mut VecDeque<UsageDay>, day: u64) -> &mut UsageDay {
+    if days.back().is_none_or(|d| d.day != day) {
+        push_capped(days, UsageDay { day, ..Default::default() }, 31);
+    }
+    days.back_mut().expect("just pushed")
+}
+
 #[derive(Default)]
 struct State {
     queries: VecDeque<(f64, String, String)>,                // (ts, client, domain)
@@ -183,6 +226,9 @@ struct State {
     ring_5s: VecDeque<(f32, f32)>,                           // WAN rate (rx, tx) every 5 s, <= 720 points (1 h)
     ring_min: VecDeque<(f32, f32)>,                          // per-minute average, <= 1440 points (24 h)
     lat_hist: Vec<(String, String, VecDeque<Option<f32>>)>,  // (name, target, ms) every 30 s, <= 8 probes x 120 points (1 h)
+    uplink: Option<String>,                                  // interface of the default route (lowest metric)
+    usage: HashMap<String, VecDeque<UsageDay>>,              // backup uplink -> its last 31 days
+    shapers: Vec<Value>,                                     // CAKE qdiscs (`tc`), refreshed every 30 s
 }
 
 const PTS_5S: usize = 720;
@@ -308,6 +354,9 @@ fn load_state() {
     if let Some(a) = read_state_file::<HashMap<String, Device>>("devices.json", "appareils.json") {
         e.devices.extend(a);
     }
+    if let Some(u) = read_json(&format!("{}/usage.json", cfg().state_dir)) {
+        e.usage = u;
+    }
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &str) -> Option<T> {
@@ -319,13 +368,16 @@ fn save_state() {
         let e = lock();
         (serde_json::to_vec(&e.seen_domains), serde_json::to_vec(&e.devices))
     };
-    for (name, data) in [("domains.json", domains), ("devices.json", devices)] {
-        let Ok(data) = data else { continue };
-        let path = format!("{}/{name}", cfg().state_dir);
-        let tmp = format!("{path}.tmp");
-        if let Err(err) = fs::write(&tmp, data).and_then(|_| fs::rename(&tmp, &path)) {
-            eprintln!("vigie: cannot save {name}: {err}");
-        }
+    write_state("domains.json", domains);
+    write_state("devices.json", devices);
+}
+
+fn write_state(name: &str, data: serde_json::Result<Vec<u8>>) {
+    let Ok(data) = data else { return };
+    let path = format!("{}/{name}", cfg().state_dir);
+    let tmp = format!("{path}.tmp");
+    if let Err(err) = fs::write(&tmp, data).and_then(|_| fs::rename(&tmp, &path)) {
+        eprintln!("vigie: cannot save {name}: {err}");
     }
 }
 
@@ -483,10 +535,11 @@ fn parse_conntrack(l: &str) -> Option<(&str, &str, u64, u64)> {
     Some((&t[i][4..], &t[i + 1][4..], b1?, b2?))
 }
 
-/// Bytes per local source address (sum of live connections, IPv4 and IPv6) + connections to public IPs.
-fn conntrack_bytes(lan6: &[(u128, u128)]) -> (HashMap<String, u64>, Vec<(String, String)>) {
-    let (mut per_ip, mut targets) = (HashMap::new(), Vec::new());
-    let Ok(f) = File::open("/proc/net/nf_conntrack") else { return (per_ip, targets) };
+/// Bytes per local source address (sum of live connections, IPv4 and IPv6), the same towards public IPs only,
+/// and the connections to public IPs.
+fn conntrack_bytes(lan6: &[(u128, u128)]) -> (HashMap<String, u64>, HashMap<String, u64>, Vec<(String, String)>) {
+    let (mut per_ip, mut internet, mut targets) = (HashMap::new(), HashMap::new(), Vec::new());
+    let Ok(f) = File::open("/proc/net/nf_conntrack") else { return (per_ip, internet, targets) };
     let mut f = BufReader::new(f);
     let mut line = Vec::new();
     while f.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
@@ -494,13 +547,14 @@ fn conntrack_bytes(lan6: &[(u128, u128)]) -> (HashMap<String, u64>, Vec<(String,
             if is_local_ip(src, lan6) && !v6_ignored(src) && !v6_ignored(dst) {
                 *per_ip.entry(norm(src)).or_insert(0) += b1 + b2;
                 if is_public(dst) && !is_local_ip(dst, lan6) {
+                    *internet.entry(norm(src)).or_insert(0) += b1 + b2;
                     targets.push((norm(src), norm(dst)));
                 }
             }
         }
         line.clear();
     }
-    (per_ip, targets)
+    (per_ip, internet, targets)
 }
 
 /// Main sampling loop, every 5 s.
@@ -508,6 +562,7 @@ fn sampler() {
     let mut position = 0;
     let mut prev_if = interface_bytes();
     let mut prev_ct: HashMap<String, u64> = HashMap::new();
+    let mut prev_net: HashMap<String, u64> = HashMap::new();
     let mut prev_t = now();
     let mut last_save = prev_t;
     let mut last_journal = prev_t;
@@ -520,13 +575,37 @@ fn sampler() {
         let dt = (t - prev_t).max(0.001);
         let cur_if = interface_bytes();
         let lan6: Vec<_> = lan_prefixes6(&lock().addresses6, &cfg().wan).iter().map(|a| (a.1, a.2)).collect();
-        let (ct_raw, targets) = conntrack_bytes(&lan6);
-        let mut ct: HashMap<String, u64> = HashMap::new();
+        let (ct_raw, net_raw, targets) = conntrack_bytes(&lan6);
+        let (mut ct, mut net): (HashMap<String, u64>, HashMap<String, u64>) = Default::default();
         {
             let mut guard = lock();
             let e = &mut *guard;
             for (ip, b) in ct_raw {
                 *ct.entry(device_key(e, &ip)).or_insert(0) += b;
+            }
+            for (ip, b) in net_raw {
+                *net.entry(device_key(e, &ip)).or_insert(0) += b;
+            }
+            // backup uplinks: interface counters per day, and who used the line while it was the way out
+            // shortcut: per-device figures are live-connection deltas (bytes of the last seconds of a flow are missed), an order of magnitude and not a bill
+            let day = (t / 86400.0) as u64;
+            for u in &cfg().uplinks {
+                if let (Some(&(rx, tx)), Some(&(prx, ptx))) = (cur_if.get(u), prev_if.get(u)) {
+                    let (drx, dtx) = (rx.saturating_sub(prx), tx.saturating_sub(ptx));
+                    if drx + dtx > 0 {
+                        let d = usage_day(e.usage.entry(u.clone()).or_default(), day);
+                        d.rx += drx;
+                        d.tx += dtx;
+                    }
+                }
+            }
+            if let Some(u) = e.uplink.clone().filter(|u| cfg().uplinks.contains(u)) {
+                let d = usage_day(e.usage.entry(u).or_default(), day);
+                for (ip, &b) in &net {
+                    if let Some(delta) = prev_net.get(ip).map(|&p| b.saturating_sub(p)).filter(|&x| x > 0) {
+                        *d.devices.entry(ip.clone()).or_insert(0) += delta;
+                    }
+                }
             }
             e.if_rates.clear();
             for (i, &(rx, tx)) in &cur_if {
@@ -534,7 +613,7 @@ fn sampler() {
                     e.if_rates.insert(i.clone(), (rx.saturating_sub(prx) as f64 / dt, tx.saturating_sub(ptx) as f64 / dt));
                 }
             }
-            let wan = e.if_rates.get(&cfg().wan).copied().unwrap_or((0.0, 0.0));
+            let wan = e.if_rates.get(e.uplink.as_ref().unwrap_or(&cfg().wan)).copied().unwrap_or((0.0, 0.0));
             push_capped(&mut e.ring_5s, (wan.0 as f32, wan.1 as f32), PTS_5S);
             step += 1;
             if step % 12 == 0 {
@@ -564,7 +643,7 @@ fn sampler() {
                 e.blocked.pop_front();
             }
         }
-        (prev_if, prev_ct, prev_t) = (cur_if, ct, t);
+        (prev_if, prev_ct, prev_net, prev_t) = (cur_if, ct, net, t);
         read_leases();
         if t - last_save > 3600.0 {
             save_state();
@@ -572,6 +651,8 @@ fn sampler() {
         }
         if t - last_journal > 300.0 {
             journal::save();
+            let usage = serde_json::to_vec(&lock().usage);
+            write_state("usage.json", usage);
             last_journal = t;
         }
     }
@@ -606,15 +687,26 @@ fn parse_arp(text: &str) -> Vec<(String, String, String)> {
     }).collect()
 }
 
-/// `/proc/net/route`: gateway of the default route.
-fn parse_route(text: &str) -> Option<String> {
-    text.lines().skip(1).find_map(|l| {
+/// `/proc/net/route`: (interface, gateway) of the default route with the lowest metric, the one in use.
+fn parse_route(text: &str) -> Option<(String, String)> {
+    text.lines().skip(1).filter_map(|l| {
         let p: Vec<&str> = l.split_whitespace().collect();
-        (p.len() > 2 && p[1] == "00000000" && p[2] != "00000000")
-            .then(|| u32::from_str_radix(p[2], 16).ok())
-            .flatten()
-            .map(|g| Ipv4Addr::from(u32::from_be(g)).to_string())
-    })
+        if p.len() < 8 || p[1] != "00000000" || p[7] != "00000000" || p[2] == "00000000" {
+            return None;
+        }
+        let g = u32::from_str_radix(p[2], 16).ok()?;
+        Some((p[6].parse::<u32>().ok()?, p[0].to_string(), Ipv4Addr::from(u32::from_be(g)).to_string()))
+    }).min_by_key(|r| r.0).map(|r| (r.1, r.2))
+}
+
+/// `tc -s -j qdisc show`: the CAKE shapers -> rate (B/s), totals, and the worst delay among their tins.
+fn parse_shapers(raw: &[u8]) -> Vec<Value> {
+    let v: Value = serde_json::from_slice(raw).unwrap_or(Value::Null);
+    v.as_array().into_iter().flatten().filter(|q| q["kind"] == "cake" && q["dev"].is_string()).map(|q| {
+        let worst = |k: &str| q["tins"].as_array().into_iter().flatten().filter_map(|t| t[k].as_f64()).fold(0.0, f64::max) / 1000.0;
+        json!({"dev": q["dev"], "rate": q["options"]["bandwidth"], "bytes": q["bytes"], "drops": q["drops"], "backlog": q["backlog"],
+            "delay_ms": worst("avg_delay_us"), "peak_ms": worst("peak_delay_us")})
+    }).collect()
 }
 
 /// Current dnsmasq leases: `expiry mac ip name id` -> (mac, ip).
@@ -715,22 +807,31 @@ fn parse_ping(out: &str) -> Option<f64> {
     t.split(|c: char| c != '.' && !c.is_ascii_digit()).next()?.parse().ok()
 }
 
-fn ping(target: &str) -> Option<f64> {
-    let s = Command::new("ping").env("LC_ALL", "C").args(["-n", "-c1", "-W1", target]).stderr(Stdio::null()).output().ok()?;
+/// One ping, through interface `via` if given.
+fn ping(target: &str, via: Option<&str>) -> Option<f64> {
+    let s = Command::new("ping").env("LC_ALL", "C").args(["-n", "-c1", "-W1"]).args(via.map(|i| ["-I", i]).into_iter().flatten())
+        .arg(target).stderr(Stdio::null()).output().ok()?;
     parse_ping(&String::from_utf8_lossy(&s.stdout))
 }
 
 /// Every 30 s: latencies (WAN gateway + configured targets) and service states.
 fn probes() {
     loop {
-        let gateway = parse_route(&fs::read_to_string("/proc/net/route").unwrap_or_default());
+        let route = parse_route(&fs::read_to_string("/proc/net/route").unwrap_or_default());
         let mut latencies = vec![];
-        if let Some(g) = gateway {
-            latencies.push(("Gateway".to_string(), g.clone(), ping(&g)));
+        if let Some((_, g)) = &route {
+            latencies.push(("Gateway".to_string(), g.clone(), ping(g, None)));
         }
         for c in &cfg().probes {
-            latencies.push(("Internet".to_string(), c.clone(), ping(c)));
+            latencies.push(("Internet".to_string(), c.clone(), ping(c, None)));
         }
+        // each uplink on its own, in use or not: named after its interface
+        if let (false, Some(c)) = (cfg().uplinks.is_empty(), cfg().probes.first()) {
+            for u in std::iter::once(&cfg().wan).chain(&cfg().uplinks) {
+                latencies.push((u.clone(), c.clone(), ping(c, Some(u))));
+            }
+        }
+        let shapers = Command::new("tc").args(["-s", "-j", "qdisc", "show"]).stderr(Stdio::null()).output().map(|o| parse_shapers(&o.stdout)).unwrap_or_default();
         let states = Command::new("systemctl").arg("is-active").args(&cfg().services).stderr(Stdio::null()).output()
             .map(|s| String::from_utf8_lossy(&s.stdout).lines().map(String::from).collect::<Vec<_>>())
             .unwrap_or_default();
@@ -753,6 +854,15 @@ fn probes() {
                 });
                 push_capped(&mut e.lat_hist[i].2, ms.map(|m| m as f32), PTS_LAT);
             }
+            if let Some((new, _)) = route {
+                if e.uplink.as_ref() != Some(&new) {
+                    if let Some(old) = &e.uplink {
+                        journal::jlock().push("link", &new, &new, format!("Internet now goes out through {new} (was {old})"), new != cfg().wan);
+                    }
+                    e.uplink = Some(new);
+                }
+            }
+            e.shapers = shapers;
             e.latencies = latencies;
             e.services = services;
             e.addresses = addresses;
@@ -924,7 +1034,8 @@ fn split_expected(per_domain: &HashMap<&str, usize>) -> (Value, Value) {
 }
 
 /// Card of a device: its domains and what was blocked for it over 24 h.
-fn device_card(ip: &str) -> Value {
+fn device_card(ip: &str, reveal: bool) -> Value {
+    let reveal = reveal || !cfg().privacy;
     let e = lock();
     let t = now();
     let name = name_of(&e, ip);
@@ -938,8 +1049,9 @@ fn device_card(ip: &str) -> Value {
             *per_domain.entry(r.2.as_str()).or_default() += 1;
         }
     }
-    let (expected, groups) = split_expected(&per_domain);
     let blocked: Vec<_> = e.blocked.iter().filter(|b| b.1 == ip).collect();
+    let private = hide_private(&mut per_domain, |d| reveal || is_public_domain(d) || blocked.iter().any(|b| b.2 == d));
+    let (expected, groups) = split_expected(&per_domain);
     let mac = e.devices.iter().find(|(_, d)| d.ip.as_deref() == Some(ip)).map(|(m, _)| m.to_lowercase())
         .or_else(|| e.mac_ip.iter().find(|(_, i)| *i == ip).map(|(m, _)| m.clone())).unwrap_or_default();
     let j = journal::jlock();
@@ -947,7 +1059,7 @@ fn device_card(ip: &str) -> Value {
         "ip": ip, "name": name, "queries_24h": total, "per_hour": per_hour,
         "presence": journal::presence_json(&j, &mac),
         "events": j.events.iter().rev().filter(|v| v.key == mac || v.key == ip).take(20).collect::<Vec<_>>(),
-        "groups": groups, "expected": expected,
+        "groups": groups, "expected": expected, "private": private,
         "ads": blocked.iter().filter(|b| b.3 == "ads").count(),
         "threats": blocked.iter().filter(|b| b.3 == "threats").count(),
         "blocked": most_frequent(blocked.iter().map(|b| (b.2.as_str(), b.3)), 20).into_iter()
@@ -971,14 +1083,18 @@ fn is_subdomain(c: &str, d: &str) -> bool {
     c.strip_suffix(d).is_some_and(|r| r.is_empty() || r.ends_with('.'))
 }
 
-/// Card of a domain (and its subdomains) over 24 h. `None` if `d` is invalid.
-fn domain_card(d: &str) -> Option<Value> {
+/// Card of a domain (and its subdomains) over 24 h. Refused if `d` is invalid, or hidden by the privacy mode
+/// (neither public nor blocked) and `reveal` is not set.
+fn domain_card(d: &str, reveal: bool) -> Result<Value, &'static str> {
     let d = d.to_ascii_lowercase();
     let d = d.trim_end_matches('.');
     if !valid_domain(d) {
-        return None;
+        return Err("invalid domain");
     }
     let (e, t) = (lock(), now());
+    if cfg().privacy && !reveal && !is_public_domain(d) && !e.blocked.iter().any(|b| b.2 == d) {
+        return Err("private domain: hidden by the privacy mode");
+    }
     let (mut total, mut clients, mut subs, mut per_hour) = (0, HashMap::<&str, usize>::new(), HashMap::<&str, usize>::new(), [0u32; 24]);
     for r in e.queries.iter().filter(|r| is_subdomain(&r.2, d)) {
         total += 1;
@@ -989,7 +1105,7 @@ fn domain_card(d: &str) -> Option<Value> {
         }
     }
     let first_seen = e.seen_domains.iter().filter(|(k, _)| is_subdomain(k, d)).map(|(_, &ts)| ts).reduce(f64::min);
-    Some(json!({
+    Ok(json!({
         "domain": d, "queries_24h": total, "first_seen": first_seen, "per_hour": per_hour,
         "clients": top(&clients, 20).into_iter().map(|(ip, n)| json!({"ip": ip, "name": name_of(&e, ip), "n": n})).collect::<Vec<_>>(),
         "subs": top(&subs, 20),
@@ -1026,7 +1142,16 @@ struct ClientStats {
     threats: usize,
 }
 
-fn status() -> Value {
+/// Last value, 1 h average and 1 h loss of the probe named `name`.
+fn ping_summary(e: &State, name: &str) -> Value {
+    let Some(h) = e.lat_hist.iter().find(|h| h.0 == name).map(|h| &h.2).filter(|h| !h.is_empty()) else { return Value::Null };
+    let ok: Vec<f32> = h.iter().flatten().copied().collect();
+    json!({"ms": h.back().copied().flatten(), "avg_1h": (!ok.is_empty()).then(|| ok.iter().sum::<f32>() / ok.len() as f32),
+        "loss_1h": 1.0 - ok.len() as f32 / h.len() as f32})
+}
+
+fn status(reveal: bool) -> Value {
+    let reveal = reveal || !cfg().privacy;
     let t = now();
     let system = system();
     let arp: Vec<_> = parse_arp(&fs::read_to_string("/proc/net/arp").unwrap_or_default())
@@ -1098,6 +1223,9 @@ fn status() -> Value {
             b_hour[h] += 1;
         }
     }
+    let was_blocked: std::collections::HashSet<&str> = e.blocked.iter().map(|b| b.2.as_str()).collect();
+    let shown = |d: &str| reveal || is_public_domain(d) || was_blocked.contains(d);
+    let private = hide_private(&mut per_domain, shown);
     let counts = |ip: Option<&str>| ip.and_then(|ip| clients.get(ip)).map_or((0, 0), |c| (c.queries, c.ads + c.threats));
     let rate = |ip: Option<&str>| ip.and_then(|ip| e.device_rates.get(ip)).copied().unwrap_or(0.0);
 
@@ -1109,6 +1237,9 @@ fn status() -> Value {
     no_dns.sort_by(|a, b| b.1.total_cmp(a.1));
     let (expected, groups) = split_expected(&per_domain);
     let mut new_domains: Vec<_> = e.seen_domains.iter().filter(|(_, &ts)| t - ts < WINDOW).collect();
+    let new_total = new_domains.len();
+    new_domains.retain(|(d, _)| shown(d));
+    let new_private = new_total - new_domains.len();
     new_domains.sort_by(|a, b| b.1.total_cmp(a.1));
     let mut ng: HashMap<&str, (usize, f64)> = HashMap::new();
     for (d, &ts) in &new_domains {
@@ -1135,11 +1266,33 @@ fn status() -> Value {
             (i, l)
         }).collect()
     };
+    let day = (t / 86400.0) as u64;
+    let uplinks: Vec<Value> = std::iter::once(&cfg().wan).chain(&cfg().uplinks).filter(|_| !cfg().uplinks.is_empty()).map(|u| {
+        let mut o = json!({"name": u, "backup": *u != cfg().wan, "active": e.uplink.as_ref() == Some(u), "ping": ping_summary(e, u)});
+        if let Some(days) = e.usage.get(u) {
+            let sum = |f: &dyn Fn(&&UsageDay) -> bool| days.iter().filter(f).fold((0, 0), |a, d| (a.0 + d.rx, a.1 + d.tx));
+            let (today, month) = (sum(&|d| d.day == day), sum(&|d| d.day + 30 > day));
+            let mut per_device: HashMap<&str, u64> = HashMap::new();
+            for (ip, b) in days.iter().filter(|d| d.day + 30 > day).flat_map(|d| &d.devices) {
+                *per_device.entry(ip).or_default() += b;
+            }
+            let mut per_device: Vec<_> = per_device.into_iter().collect();
+            per_device.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+            o["today"] = json!({"rx": today.0, "tx": today.1});
+            o["days_30"] = json!({"rx": month.0, "tx": month.1});
+            o["devices"] = per_device.iter().take(10).map(|&(ip, b)| json!({"ip": ip, "name": name(ip), "bytes": b})).collect();
+        }
+        o
+    }).collect();
     json!({
         "now": t,
         "system": system,
         "interfaces": interfaces,
         "wan": cfg().wan,
+        "uplink": e.uplink,
+        "uplinks": uplinks,
+        "shapers": e.shapers,
+        "privacy": {"enabled": cfg().privacy, "revealed": reveal},
         "wan_totals": wan_totals,
         "devices": devices.iter().map(|(m, a, is_new)| {
             let (q, b) = counts(a.ip.as_deref());
@@ -1170,6 +1323,8 @@ fn status() -> Value {
             "technical": {"n": technical_n.values().sum::<usize>(), "domains": top(&technical_n, 5)},
             "groups": groups,
             "expected": expected,
+            "private": private,
+            "new_private": new_private,
             "threats": threats.iter().take(30).map(|&((c, d), n)| json!({"ip": c, "name": name(c), "domain": d, "n": n})).collect::<Vec<_>>(),
             "ads_blocked": ads.iter().take(10).map(|&(c, n)| json!({"ip": c, "name": name(c), "n": n})).collect::<Vec<_>>(),
             "new_domains": new_domains.iter().take(50).collect::<Vec<_>>(),
@@ -1177,7 +1332,7 @@ fn status() -> Value {
             "per_hour": {"queries": q_hour, "blocked": b_hour},
             "blocked_24h": {"ads": n_ads, "threats": n_threats},
         },
-        "no_dns": no_dns.iter().take(30).map(|((c, d), ts)| json!({"ip": c, "name": name(c), "to": d, "seen": ts})).collect::<Vec<_>>(),
+        "no_dns": no_dns.iter().take(30).map(|((c, d), ts)| json!({"ip": c, "name": name(c), "to": reveal.then_some(d), "seen": ts})).collect::<Vec<_>>(),
     })
 }
 
@@ -1237,7 +1392,9 @@ fn serve(mut s: TcpStream) {
             }
         }
         (Some(_), Some("/mcp")) => respond(&mut s, "405 Method Not Allowed", "text/plain", b"POST only (no SSE stream)"),
-        (Some("GET"), Some("/api/status")) => respond(&mut s, "200 OK", "application/json", status().to_string().as_bytes()),
+        (Some("GET"), Some(path)) if path == "/api/status" || path.starts_with("/api/status?") => {
+            respond(&mut s, "200 OK", "application/json", status(param(path, "reveal") == Some("1")).to_string().as_bytes())
+        }
         (Some("GET"), Some(path)) if path == "/api/events" || path.starts_with("/api/events?") => {
             let since = num(path, "since").unwrap_or(0.0);
             let limit = num(path, "limit").unwrap_or(300.0).clamp(1.0, 5000.0) as usize;
@@ -1264,14 +1421,15 @@ fn serve(mut s: TcpStream) {
             }
         }
         (Some("GET"), Some(path)) if path.starts_with("/api/domain?") => {
-            match param(path, "d").and_then(domain_card) {
-                Some(f) => respond(&mut s, "200 OK", "application/json", f.to_string().as_bytes()),
-                None => respond(&mut s, "400 Bad Request", "text/plain", b"invalid domain"),
+            match domain_card(param(path, "d").unwrap_or(""), param(path, "reveal") == Some("1")) {
+                Ok(f) => respond(&mut s, "200 OK", "application/json", f.to_string().as_bytes()),
+                Err(m) if m.starts_with("private") => respond(&mut s, "403 Forbidden", "text/plain", m.as_bytes()),
+                Err(m) => respond(&mut s, "400 Bad Request", "text/plain", m.as_bytes()),
             }
         }
         (Some("GET"), Some(path)) if path.starts_with("/api/device?") => {
             match param(path, "ip").map(|ip| ip.replace("%3A", ":").replace("%3a", ":")).filter(|ip| ip.parse::<IpAddr>().is_ok()) {
-                Some(ip) => respond(&mut s, "200 OK", "application/json", device_card(&norm(&ip)).to_string().as_bytes()),
+                Some(ip) => respond(&mut s, "200 OK", "application/json", device_card(&norm(&ip), param(path, "reveal") == Some("1")).to_string().as_bytes()),
                 None => respond(&mut s, "400 Bad Request", "text/plain", b"invalid ip"),
             }
         }
@@ -1393,8 +1551,22 @@ mod tests {
                    192.168.1.10     0x1         0x2         AA:BB:CC:00:11:23     *        enp2s0\n\
                    192.168.1.77     0x1         0x0         00:00:00:00:00:00     *        enp2s0\n";
         assert_eq!(parse_arp(arp), vec![("192.168.1.10".into(), "aa:bb:cc:00:11:23".into(), "enp2s0".into())]);
-        let route = "Iface\tDestination\tGateway \tFlags\n enp1s0\t00000000\t0100A8C0\t0003\n enp2s0\t0001A8C0\t00000000\t0001\n";
-        assert_eq!(parse_route(route).as_deref(), Some("192.168.0.1"));
+        // the default route in use is the one with the lowest metric, wherever it is in the table
+        let route = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\n\
+                     enp1s0\t00000000\t0100A8C0\t0003\t0\t0\t1024\t00000000\n\
+                     usb0\t00000000\t0102A8C0\t0003\t0\t0\t5\t00000000\n\
+                     enp2s0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\n";
+        assert_eq!(parse_route(route), Some(("usb0".into(), "192.168.2.1".into())));
+        assert_eq!(parse_route("Iface\n"), None);
+        let tc = br#"[{"kind":"fq_codel","dev":"eth0","bytes":9},{"kind":"cake","dev":"usb0","options":{"bandwidth":187500},"bytes":10,"drops":3,"backlog":0,
+            "tins":[{"peak_delay_us":0,"avg_delay_us":0},{"peak_delay_us":5526,"avg_delay_us":528}]}]"#;
+        assert_eq!(json!(parse_shapers(tc)), json!([{"dev": "usb0", "rate": 187500, "bytes": 10, "drops": 3, "backlog": 0, "delay_ms": 0.528, "peak_ms": 5.526}]));
+        assert!(parse_shapers(b"").is_empty());
+        let mut days = VecDeque::new();
+        usage_day(&mut days, 1).rx += 5;
+        usage_day(&mut days, 1).rx += 5;
+        usage_day(&mut days, 2).tx += 1;
+        assert_eq!(days.iter().map(|d| (d.day, d.rx, d.tx)).collect::<Vec<_>>(), vec![(1, 10, 0), (2, 0, 1)]);
         assert_eq!(parse_ping("64 bytes from 1.1.1.1: icmp_seq=1 ttl=58 time=12.4 ms"), Some(12.4));
         assert_eq!(parse_ping("1 packets transmitted, 0 received"), None);
         assert_eq!(parse_range("lan,192.168.1.100,192.168.1.199"), Some(("lan".into(), 0xc0a8_0164, 0xc0a8_01c7)));
@@ -1520,8 +1692,18 @@ mod tests {
         assert!(valid_domain(&"a".repeat(253)) && !valid_domain(&"a".repeat(254)));
         assert!(is_subdomain("cdn.example.example", "example.example") && is_subdomain("example.example", "example.example"));
         assert!(!is_subdomain("xexample.example", "example.example") && !is_subdomain("example", "example.example"));
-        assert!(domain_card("a b").is_none() && domain_card("").is_none() && domain_card("../etc").is_none());
-        assert!(domain_card("Example.Example.").is_some_and(|f| f["domain"] == "example.example" && f["queries_24h"] == 0));
+        assert!(domain_card("a b", true).is_err() && domain_card("", true).is_err() && domain_card("../etc", true).is_err());
+        assert!(domain_card("Example.Example.", true).is_ok_and(|f| f["domain"] == "example.example" && f["queries_24h"] == 0));
+        // privacy mode (on by default): only expected traffic and shared infrastructure can be opened, never a whole TLD
+        assert!(is_public_domain("fonts.gstatic.com") && is_public_domain("0.pool.ntp.org") && !is_public_domain("example.example") && !is_public_domain("com"));
+        assert_eq!(domain_card("example.example", false), Err("private domain: hidden by the privacy mode"));
+        assert!(domain_card("com", false).is_err() && domain_card("gstatic.com", false).is_ok());
+        let mut m = HashMap::from([("a.example", 3), ("b.example", 2), ("x.gstatic.com", 7)]);
+        assert_eq!(hide_private(&mut m, is_public_domain), json!({"n": 5, "domains": 2}));
+        assert_eq!(m, HashMap::from([("x.gstatic.com", 7)]));
+        let st = status(false);
+        assert_eq!(st["privacy"], json!({"enabled": true, "revealed": false}));
+        assert!(st["dns"]["private"]["n"].is_u64() && st["uplinks"].as_array().is_some_and(|u| u.is_empty()));
     }
 
     #[test]

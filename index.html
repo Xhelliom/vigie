@@ -228,7 +228,7 @@
   .port { display:inline-block; margin-right:6px; } .port.ko { color:var(--crit); font-weight:600; }
   .ek { display:inline-block; min-width:76px; margin-right:6px; padding:0 7px; border-radius:999px; font-size:11.5px; font-weight:600; text-align:center; border:1px solid var(--line); color:var(--muted); }
   .ek.bad { color:var(--crit); border-color:currentColor; }
-  #lang { font:inherit; font-size:12px; padding:2px 8px; border-radius:999px; border:1px solid var(--line); background:none; color:var(--muted); cursor:pointer; }
+  #lang, #priv { font:inherit; font-size:12px; padding:2px 8px; border-radius:999px; border:1px solid var(--line); background:none; color:var(--muted); cursor:pointer; }
   h3 b, h4 b, .leg b { font-weight:inherit; }
 </style></head>
 <body>
@@ -237,6 +237,7 @@
   <h1>Vigie</h1>
   <input id="q" type="search" data-i18n-ph="search_ph" data-i18n-aria="search_aria" autocomplete="off">
   <p id="sys"></p>
+  <button id="priv" type="button" hidden></button>
   <button id="lang" type="button"></button>
   <div id="beacon" class="beacon" role="status"><i aria-hidden="true"></i><div><strong id="state"></strong><small id="updated"></small></div></div>
 </header>
@@ -269,7 +270,8 @@
     <div class="chips" id="chips" role="group" data-i18n-aria="filters"></div>
     <div class="scroll"><table><thead><tr><th data-k="name"><button data-i18n="th_name"></button></th><th data-k="ip"><button>IP</button></th><th class="m" data-k="mac"><button>MAC</button></th><th data-k="network"><button data-i18n="th_network"></button></th><th class="num" data-k="rate"><button data-i18n="th_rate"></button></th><th class="num q" data-k="queries"><button data-i18n="th_queries"></button></th><th class="num b" data-k="blocked"><button data-i18n="th_blocked"></button></th><th class="num" data-k="seen"><button data-i18n="th_seen"></button></th><th class="num m" data-k="first"><button data-i18n="th_first"></button></th></tr></thead><tbody id="tb"></tbody></table></div><div class="plus" id="more-devices"></div></section>
   <section class="pan side" id="networks-p"><h3><b data-i18n="networks"></b> <span id="n-net"></span></h3><div class="networks" id="networks"></div>
-    <h4 data-i18n="links"></h4><div class="links-wrap"><table class="links"><tbody id="interfaces"></tbody></table></div></section>
+    <h4 data-i18n="links"></h4><div class="links-wrap"><table class="links"><tbody id="interfaces"></tbody></table></div>
+    <div id="uplinks-w" hidden><h4 data-i18n="uplinks"></h4><ul id="uplinks"></ul></div></section>
 
   <section class="pan w-watch" id="s-watch"><h3><b data-i18n="watched"></b> <span id="n-watch"></span></h3><p data-i18n="watched_help"></p><ul id="watch"></ul></section>
   <section class="pan w-events" id="s-events"><h3><b data-i18n="journal"></b> <span id="n-events"></span></h3>
@@ -337,6 +339,10 @@ const D = {
     up_n: "{0} up of {1}", avail: "{0}% over 24 h", w_down_alert: "{0} does not answer", bad_hour: "{0} in the last hour", "w_problem": "network problem|network problems",
     no_watch: "No target: set services.vigie.watch", no_events: "No events", no_mdns: "No service seen", "w_cut": "cut|cuts", "w_drop": "drop|drops", day24: "24 h: {0}",
     "w_change": "change|changes", "w_event": "event|events", no_answer_port: "closed", seen_at: "seen {0}",
+    priv_show: "Private domains hidden · show", priv_hide: "Private domains shown · hide", private_domains: "Private: {0}", "w_domain": "domain|domains",
+    private_dest: "private destination",
+    uplinks: "Internet uplinks", up_active: "in use", up_backup: "backup", on_backup: "Internet goes out through the backup uplink {0}",
+    up_ping: "ping {0} ms, {1}% lost over 1 h", up_usage: "today {0} · 30 d {1}", shaper: "shaper {0}", shaper_sub: "{0} · delay {1} ms (peak {2}) · {3} dropped",
   },
   fr: {
     search_ph: "Rechercher ( / )", search_aria: "Rechercher un appareil ou un domaine", connecting: "Connexion…", lang_switch: "Changer de langue",
@@ -374,6 +380,10 @@ const D = {
     up_n: "{0} en marche sur {1}", avail: "{0} % sur 24 h", w_down_alert: "{0} ne répond pas", bad_hour: "{0} dans l'heure", "w_problem": "problème réseau|problèmes réseau",
     no_watch: "Aucune cible : régler services.vigie.watch", no_events: "Aucun événement", no_mdns: "Aucun service vu", "w_cut": "coupure|coupures", "w_drop": "perte|pertes", day24: "24 h : {0}",
     "w_change": "changement|changements", "w_event": "événement|événements", no_answer_port: "fermé", seen_at: "vu à {0}",
+    priv_show: "Domaines privés masqués · afficher", priv_hide: "Domaines privés affichés · masquer", private_domains: "Privé : {0}", "w_domain": "domaine|domaines",
+    private_dest: "destination privée",
+    uplinks: "Sorties Internet", up_active: "en service", up_backup: "secours", on_backup: "Internet sort par le lien de secours {0}",
+    up_ping: "ping {0} ms, {1} % perdus sur 1 h", up_usage: "aujourd'hui {0} · 30 j {1}", shaper: "régulateur {0}", shaper_sub: "{0} · délai {1} ms (pic {2}) · {3} jetés",
   },
 };
 // Event details come from the server in English: French versions of the fixed phrases
@@ -383,6 +393,7 @@ const FR_DETAIL = [
   [/^port (\d+) open again$/, "port $1 de nouveau ouvert"], [/^port (\d+) no longer answers$/, "le port $1 ne répond plus"],
   [/^(\S+) back on the network$/, "$1 de retour sur le réseau"], [/^(\S+) left the network$/, "$1 a quitté le réseau"],
   [/^(\S+) is answered by another MAC \((.*)\)$/, "$1 répond avec une autre MAC ($2)"],
+  [/^Internet now goes out through (\S+) \(was (\S+)\)$/, "Internet sort maintenant par $1 (avant : $2)"],
   [/^link changed (\d+) time\(s\), now (\S+)(?: at (\d+) Mb\/s)?$/, (m, n, st, sp) => `le lien a changé ${n} fois, maintenant ${st}${sp ? ` à ${sp} Mb/s` : ""}`],
   [/^in 1 min: (\d+) multicast packets, (\d+) dropped, (\d+) missed$/, "en 1 min : $1 paquets multicast, $2 perdus, $3 ratés"],
   [/^(\S+) withdrawn \(goodbye\)$/, "$1 retiré (annonce de départ)"], [/^(\S+) appeared \((.*)\)$/, "$1 apparu ($2)"],
@@ -425,6 +436,7 @@ try { Object.assign(ui, JSON.parse(localStorage.getItem("vigie") || "{}"), {q: "
 if (!PER_OK(ui.per)) ui.per = "5m";
 function PER_OK(p) { return ["5m", "1h", "24h", "30d"].includes(p); }
 const save = () => { try { localStorage.setItem("vigie", JSON.stringify({...ui, q: undefined})); } catch (err) {} };
+let reveal = false; // private domains named: asked on this page only, forgotten on reload
 let S = null, deviceRows = [], opened = null, cardRefresh = null; // last status received, table rows, device card focus
 let head = () => t("connecting"), upd = () => "";
 const paintHead = () => { $("state").textContent = head(); $("updated").textContent = upd(); };
@@ -450,29 +462,30 @@ function list(id, rows, empty = t("nothing"), raw) {
 }
 const share = (xs, key) => { const m = Math.max(1, ...xs.map(key)); return x => key(x) / m; };
 document.addEventListener("toggle", ev => { const g = ev.target.dataset?.g; if (g) { ev.target.open ? ui.open[g] = 1 : delete ui.open[g]; save(); } }, true);
-function groups(id, gs, empty, raw) {
+const privRow = p => p && p.n ? [{a: `<span class="muted">${t("private_domains", pl(p.domains, "domain"))}</span>`, v: pl(p.n, "query"), t: ""}] : [];
+function groups(id, gs, empty, raw, priv) {
   const f = share(gs, g => g.n);
-  list(id, gs.map(g => {
+  list(id, [...gs.map(g => {
     const key = id + ":" + g.domain, rest = g.sub_count - g.subs.length;
     const a = g.sub_count === 1 ? domBtn(g.subs[0][0])
       : `<details data-g="${esc(key)}"${ui.open[key] ? " open" : ""}><summary>${domBtn(g.domain)}<span class="count">${pl(g.sub_count, "subdomain")}</span></summary>`
         + `<ul class="subs">${g.subs.map(([d, n]) => `<li><div class="p">${domBtn(d)}</div><span class="v">${fmt(n)}</span></li>`).join("")}`
         + `${rest > 0 ? `<li class="empty">+ ${pl(rest, "other")}</li>` : ""}</ul></details>`;
     return {a, v: pl(g.n, "query"), f: f(g), t: g.domain + " " + g.subs.map(x => x[0]).join(" ")};
-  }), empty, raw);
+  }), ...privRow(priv)], empty, raw);
 }
 const cardHead = (title, l1, l2) => { $("c-t1").textContent = t(l1); $("c-t2").textContent = t(l2); $("c-name").textContent = title; };
 async function deviceCard(ip) {
   cardRefresh = () => deviceCard(ip);
   try {
-    const f = await (await fetch("api/device?ip=" + encodeURIComponent(ip))).json(), x = deviceRows.find(l => l.ip === ip) || {};
+    const f = await (await fetch("api/device?ip=" + encodeURIComponent(ip) + (reveal ? "&reveal=1" : ""))).json(), x = deviceRows.find(l => l.ip === ip) || {};
     cardHead(nm(f.name) || nm(x.name) || ip, "domains_req", "blocked_for_device");
     $("c-ip").textContent = [ip, x.mac, x.network, x.fixed ? t("tag_static") : x.lease ? t("lease") : ""].filter(Boolean).join(" · ");
     $("c-seen").textContent = x.first_seen || x.last_seen ? t("first_seen", dateStr(x.first_seen), x.online ? t("online") : t("last_seen", dateStr(x.last_seen))) : "";
     $("c-figures").innerHTML = [[f.queries_24h, "query"], [f.ads, "ad_blocked"], [f.threats, "threat"], [f.expected.n, "expected"]]
       .map(([n, k]) => `<div><b>${fmt(n)}</b><span>${plw(n, k)}</span></div>`).join("");
     mini("c-hours", f.per_hour, 1);
-    groups("c-domains", f.groups, t("no_queries"), 1);
+    groups("c-domains", f.groups, t("no_queries"), 1, f.private);
     list("c-blocked", f.blocked.map(x => ({a: x.list === "threats" ? `<span class="threat">${dom(x.domain)}</span>` : dom(x.domain), t: x.domain,
       sub: x.list === "threats" ? t("mal_label") : t("ad_label"), v: pl(x.n, "times")})), t("nothing_blocked"), 1);
     $("c-life").hidden = false;
@@ -492,7 +505,7 @@ function openCard(ip) {
 async function domainCard(dm) {
   cardRefresh = () => domainCard(dm);
   try {
-    const f = await (await fetch("api/domain?d=" + encodeURIComponent(dm))).json();
+    const f = await (await fetch("api/domain?d=" + encodeURIComponent(dm) + (reveal ? "&reveal=1" : ""))).json();
     cardHead(f.domain, "subs_req", "who_asks_it");
     $("c-ip").textContent = t("domain_and_subs");
     $("c-seen").textContent = f.first_seen ? t("first_seen_on", dateStr(f.first_seen)) : "";
@@ -618,7 +631,8 @@ function alerts(e) {
   const s = e.system, health = e.health, w = e.interfaces[e.wan] || {}, al = [];
   const down = health.services.filter(x => x.state !== "active");
   if (down.length) al.push([0, t(down.length > 1 ? "svc_downN" : "svc_down1", down.map(x => esc(x.name)).join(", ")), "alerts-p"]);
-  if (w.state && w.state !== "up") al.push([0, t("wan_down", esc(e.wan)), "traffic"]);
+  if (e.uplink && e.uplink !== e.wan) al.push([1, t("on_backup", esc(e.uplink)), "networks-p"]);
+  else if (w.state && w.state !== "up") al.push([0, t("wan_down", esc(e.wan)), "traffic"]);
   const net = health.latencies.filter(x => x.name === "Internet");
   if (net.length && net.every(x => x.ms == null)) al.push([0, t("net_noping"), "alerts-p"]);
   const m = e.dns.threats;
@@ -661,7 +675,8 @@ const tableRow = x => `<tr><td class="name"><i class="pt ${x.online ? "ok" : ""}
 // Everything computed from the last status: also called when the user sorts, filters or searches
 function render() {
   if (!S) return;
-  const e = S, s = e.system, w = e.interfaces[e.wan] || {}, health = e.health, d = e.dns, h = e.wan_totals, f = search();
+  const e = S, s = e.system, out = e.uplink || e.wan, w = e.interfaces[out] || {}, health = e.health, d = e.dns, h = e.wan_totals, f = search();
+  $("priv").hidden = !e.privacy?.enabled; $("priv").textContent = t(reveal ? "priv_hide" : "priv_show"); $("priv").setAttribute("aria-pressed", reveal);
   const al = alerts(e), grave = al.filter(a => a[0] < 2).length;
   $("beacon").className = "beacon " + (al.some(a => a[0] === 0) ? "crit" : grave ? "warn" : "calm");
   head = () => grave ? t("watch", pl(grave, "point")) : t("all_calm"); paintHead();
@@ -682,7 +697,7 @@ function render() {
   mini("k-rx", h1.rx.slice(-60)); mini("k-tx", h1.tx.slice(-60)); mini("k-lat", lat); mini("k-dns", d.per_hour.queries, 1);
 
   $("totals").textContent = h ? t("totals", bytes(h.day.rx), bytes(h.day.tx), bytes(h.month.rx), bytes(h.month.tx)) : "";
-  $("wan-link").textContent = t(w.state === "up" ? "link_up" : "link_down", e.wan) + (w.speed ? t("at", speed(w.speed)) : "")
+  $("wan-link").textContent = t(w.state === "up" ? "link_up" : "link_down", out) + (w.speed ? t("at", speed(w.speed)) : "")
     + (e.ipv6 ? (e.ipv6.prefix || e.ipv6.wan[0] ? t("ipv6_on", esc(e.ipv6.prefix || e.ipv6.wan[0])) : t("ipv6_none")) : "");
   const age = health.lists_updated ? (e.now - health.lists_updated) / 3600 : null;
   put("health", [
@@ -692,7 +707,7 @@ function render() {
   ].join(""));
 
   const rowThreat = d.threats.map(x => ({a: `<span class="threat">${domBtn(x.domain)}</span>`, sub: who(x), v: pl(x.n, "query"), t: `${x.domain} ${x.name || ""} ${x.ip}`}));
-  const rowNoDns = e.no_dns.map(x => ({a: who(x), sub: t("to", esc(x.to)), v: timeStr(x.seen), t: `${x.name || ""} ${x.ip} ${x.to}`}));
+  const rowNoDns = e.no_dns.map(x => ({a: who(x), sub: x.to ? t("to", esc(x.to)) : t("private_dest"), v: timeStr(x.seen), t: `${x.name || ""} ${x.ip} ${x.to || ""}`}));
   $("s-threats").hidden = !d.threats.length; list("threats", rowThreat);
 
   // device table: filters, sort, 15 rows then "Show n more"
@@ -719,16 +734,27 @@ function render() {
     + `<td class="num">${x.speed ? speed(x.speed) : x.state === "down" ? t("down") : ""}</td><td class="num">↓ ${rate(x.rx)}</td><td class="num">↑ ${rate(x.tx)}</td><td class="num muted">${x.errors ? pl(x.errors, "error") : ""}</td>`
     + `<td class="num muted">${x.day && (x.day.carrier_changes || x.day.drops + x.day.missed) ? t("day24", [x.day.carrier_changes ? pl(x.day.carrier_changes, "cut") : "", x.day.drops + x.day.missed ? pl(x.day.drops + x.day.missed, "drop") : ""].filter(Boolean).join(", ")) : ""}</td></tr>`).join(""));
 
+  const ups = e.uplinks || [], sh = e.shapers || [];
+  $("uplinks-w").hidden = !ups.length && !sh.length;
+  list("uplinks", [...ups.map(u => {
+    const l = e.interfaces[u.name] || {}, pg = u.ping, tot = x => bytes(x.rx + x.tx);
+    return {a: `<i class="pt ${l.state !== "up" ? (u.active ? "ko" : "") : pg && pg.ms == null ? "att" : "ok"}"></i>${esc(u.name)}${u.active ? ` <span class="tag">${t("up_active")}</span>` : u.backup ? ` <span class="muted">${t("up_backup")}</span>` : ""}`,
+      sub: [pg ? t("up_ping", pg.avg_1h == null ? "–" : fmt(pg.avg_1h), fmt(pg.loss_1h * 100)) : "", u.today ? t("up_usage", tot(u.today), tot(u.days_30)) : "",
+        (u.devices || []).slice(0, 5).map(x => `${who(x)} ${bytes(x.bytes)}`).join(", ")].filter(Boolean).join("<br>"),
+      v: l.state === "up" ? `↓ ${rate(l.rx)} ↑ ${rate(l.tx)}` : t("down"), wrap: 1, t: u.name};
+  }), ...sh.map(x => ({a: esc(t("shaper", x.dev)), sub: t("shaper_sub", bits(x.rate * 8), fmt(x.delay_ms, 1), fmt(x.peak_ms), fmt(x.drops)), v: bytes(x.bytes), wrap: 1, t: x.dev}))], t("nothing"), 1);
+
   $("total-dns").textContent = pl(d.queries_24h, "query");
   const fc = share(d.clients, x => x.n);
   list("clients", d.clients.map(x => ({a: who(x), v: fmt(x.n), f: fc(x), t: `${x.name || ""} ${x.ip}`})));
-  groups("domains", d.groups, t("no_queries"));
+  groups("domains", d.groups, t("no_queries"), 0, d.private);
   $("n-expected").textContent = pl(d.expected.n, "query");
   list("expected", d.expected.domains.map(([x, n]) => ({a: domBtn(x), v: fmt(n), t: x})), t("none"));
   $("technical").textContent = d.technical.n ? t("technical", pl(d.technical.n, "query")) : "";
   const fa = share(d.ads_blocked, x => x.n);
   const TABS = {
-    new: [t("tab_new"), d.new_groups.length, d.new_groups.map(g => ({a: domBtn(g.domain), sub: pl(g.n, "new_domain"), v: timeStr(g.last), t: g.domain})), t("none")],
+    new: [t("tab_new"), d.new_groups.length, [...d.new_groups.map(g => ({a: domBtn(g.domain), sub: pl(g.n, "new_domain"), v: timeStr(g.last), t: g.domain})),
+      ...(d.new_private ? [{a: `<span class="muted">${t("private_domains", pl(d.new_private, "new_domain"))}</span>`, t: ""}] : [])], t("none")],
     ads: [t("tab_ads"), d.blocked_24h.ads, d.ads_blocked.map(x => ({a: who(x), v: pl(x.n, "ad"), f: fa(x), t: `${x.name || ""} ${x.ip}`})), t("none_f")],
     threats: [t("tab_threats"), d.blocked_24h.threats, rowThreat, t("nothing")], nodns: [t("tab_nodns"), e.no_dns.length, rowNoDns, t("nothing")],
   };
@@ -782,7 +808,7 @@ async function slow() {
 let last = null, latT = 0;
 async function refresh() {
   try {
-    const e = await (await fetch("api/status")).json(), w = e.interfaces[e.wan] || {}, net = e.health.latencies.find(x => x.name === "Internet");
+    const e = await (await fetch("api/status" + (reveal ? "?reveal=1" : ""))).json(), w = e.interfaces[e.uplink || e.wan] || {}, net = e.health.latencies.find(x => x.name === "Internet");
     h1.rx.push(w.rx || 0); h1.tx.push(w.tx || 0); h1.end = e.now;
     if (h1.rx.length > 720) { h1.rx.shift(); h1.tx.shift(); }
     if (net && e.now - latT >= 30) { lat.push(net.ms); latT = e.now; if (lat.length > 120) lat.shift(); }
@@ -815,6 +841,7 @@ $("lang").addEventListener("click", () => {
   applyLang(); render(); draw();
   if ($("card").open && cardRefresh) cardRefresh();
 });
+$("priv").addEventListener("click", () => { reveal = !reveal; refresh(); if ($("card").open && cardRefresh) cardRefresh(); });
 applyLang();
 // Hidden tab: no requests; on return the history is re-read and the rhythm resumes
 let running = false;
