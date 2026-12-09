@@ -201,7 +201,7 @@ pub fn save() {
 
 // --- the 30 s loop: watched targets, presence; every minute: link counters ---
 fn check(ip: &str, ports: &[u16]) -> Sample {
-    let ms = crate::ping(ip).map(|m| m as f32);
+    let ms = crate::ping(ip, None).map(|m| m as f32);
     let mut bits = 0u8;
     for (i, &p) in ports.iter().enumerate() {
         let ok = ip.parse::<IpAddr>().is_ok_and(|a| TcpStream::connect_timeout(&SocketAddr::new(a, p), Duration::from_secs(2)).is_ok());

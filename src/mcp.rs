@@ -7,10 +7,12 @@ use crate::now;
 
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
+const PRIVATE: &str = "Name the private domains too. Only when the user explicitly asks to see what a device visited.";
+
 fn tools() -> Value {
     let s = |props: Value| json!({"type": "object", "properties": props, "additionalProperties": false});
     json!([
-        {"name": "overview", "description": "Router and network at a glance: system, links, latency, services, devices online, watched targets that are down, recent problems.",
+        {"name": "overview", "description": "Router and network at a glance: system, links, uplink in use and backup uplinks (ping, traffic per day and per device), CAKE shapers, latency, services, devices online, watched targets that are down, recent problems.",
          "inputSchema": s(json!({}))},
         {"name": "events", "description": "Network event journal, newest first: watched targets going down/up (watch), devices leaving/returning (presence), Wi-Fi (dis)associations from the access points' syslog (wifi), mDNS services appearing/disappearing (mdns), link changes and drop/multicast spikes (link), DHCP address changes and conflicts (dhcp).",
          "inputSchema": s(json!({
@@ -21,8 +23,8 @@ fn tools() -> Value {
             "limit": {"type": "integer", "description": "Default 100, at most 500."}}))},
         {"name": "devices", "description": "LAN devices (DHCP leases and static IPs): name, IP, MAC, network, online, last seen, presence changes over 24 h.",
          "inputSchema": s(json!({"query": {"type": "string", "description": "Substring of name, IP or MAC."}}))},
-        {"name": "device", "description": "One device: DNS activity over 24 h, blocked domains, presence over 24 h and its recent events.",
-         "inputSchema": json!({"type": "object", "properties": {"query": {"type": "string", "description": "IP, MAC or name."}}, "required": ["query"], "additionalProperties": false})},
+        {"name": "device", "description": "One device: DNS activity over 24 h, blocked domains, presence over 24 h and its recent events. Privacy mode: the domains that are neither expected nor shared infrastructure are only counted (`private`).",
+         "inputSchema": json!({"type": "object", "properties": {"query": {"type": "string", "description": "IP, MAC or name."}, "reveal_private": {"type": "boolean", "description": PRIVATE}}, "required": ["query"], "additionalProperties": false})},
         {"name": "watch", "description": "Watched targets (ping + TCP ports every 30 s): state, latency, availability over 24 h. With a name: also the last hour sample by sample.",
          "inputSchema": s(json!({"name": {"type": "string"}}))},
         {"name": "mdns_services", "description": "Services announced over mDNS on the LAN (Cast, AirPlay, printers, Home Assistant...): type, friendly name, IP, port, first/last seen.",
@@ -31,8 +33,8 @@ fn tools() -> Value {
          "inputSchema": s(json!({"interface": {"type": "string"}}))},
         {"name": "syslog", "description": "Lines received over syslog (e.g. from the Wi-Fi access points), newest first.",
          "inputSchema": s(json!({"query": {"type": "string"}, "since_minutes": {"type": "number"}, "limit": {"type": "integer"}}))},
-        {"name": "domain", "description": "A DNS domain over 24 h: who asks for it, its subdomains, queries per hour.",
-         "inputSchema": json!({"type": "object", "properties": {"domain": {"type": "string"}}, "required": ["domain"], "additionalProperties": false})},
+        {"name": "domain", "description": "A DNS domain over 24 h: who asks for it, its subdomains, queries per hour. Privacy mode: refused for a domain that is neither expected, shared infrastructure nor blocked.",
+         "inputSchema": json!({"type": "object", "properties": {"domain": {"type": "string"}, "reveal_private": {"type": "boolean", "description": PRIVATE}}, "required": ["domain"], "additionalProperties": false})},
     ])
 }
 
@@ -50,7 +52,7 @@ fn matches(v: &Value, q: &str) -> bool {
 
 /// Devices of /api/status (leases + static IPs), with their presence.
 fn device_list() -> Vec<Value> {
-    let st = crate::status();
+    let st = crate::status(false);
     let j = jlock();
     let mut v: Vec<Value> = st["devices"].as_array().cloned().unwrap_or_default();
     v.extend(st["static_ips"].as_array().cloned().unwrap_or_default().into_iter().map(|mut x| { x["online"] = json!(true); x["static"] = json!(true); x }));
@@ -72,14 +74,14 @@ fn call(name: &str, a: &Value) -> Result<Value, String> {
     let q = a["query"].as_str().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
     Ok(match name {
         "overview" => {
-            let st = crate::status();
+            let st = crate::status(false);
             let devs = device_list();
             let j = jlock();
             let down: Vec<Value> = watch_json(&j, None).as_array().into_iter().flatten()
                 .filter(|w| w["up"] == json!(false)).map(|w| json!({"name": w["name"], "ip": w["ip"], "ping": w["ping"], "ports": w["ports"]})).collect();
             json!({
                 "now": st["now"], "system": st["system"], "wan": st["wan"], "wan_totals": st["wan_totals"], "interfaces": st["interfaces"],
-                "health": st["health"], "ipv6": st["ipv6"],
+                "health": st["health"], "ipv6": st["ipv6"], "uplink": st["uplink"], "uplinks": st["uplinks"], "shapers": st["shapers"],
                 "devices": {"total": devs.len(), "online": devs.iter().filter(|d| d["online"] == json!(true)).count()},
                 "watched_down": down,
                 "mdns_services": j.mdns.len(),
@@ -96,7 +98,7 @@ fn call(name: &str, a: &Value) -> Result<Value, String> {
                 .or_else(|| devs.iter().find(|d| matches(d, &q))).ok_or_else(|| format!("no device matches {q:?}"))?;
             let ip = d["ip"].as_str().unwrap_or_default().to_string();
             let mac = d["mac"].as_str().unwrap_or_default().to_lowercase();
-            let mut card = crate::device_card(&ip);
+            let mut card = crate::device_card(&ip, a["reveal_private"] == json!(true));
             let j = jlock();
             card["device"] = d.clone();
             card["presence"] = presence_json(&j, &mac);
@@ -113,7 +115,7 @@ fn call(name: &str, a: &Value) -> Result<Value, String> {
         }
         "link_stats" => links_json(&jlock(), a["interface"].as_str()),
         "syslog" => syslog_json(&jlock(), q.as_deref(), since(a), limit(a, 100)),
-        "domain" => crate::domain_card(a["domain"].as_str().unwrap_or_default()).ok_or("invalid domain")?,
+        "domain" => crate::domain_card(a["domain"].as_str().unwrap_or_default(), a["reveal_private"] == json!(true))?,
         _ => return Err(format!("unknown tool {name}")),
     })
 }
