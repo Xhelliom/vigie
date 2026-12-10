@@ -492,8 +492,14 @@ fn read_dns_log(mut position: u64) -> u64 {
     }
     // dnsmasq appends (O_APPEND): the in-memory file is emptied beyond 4 MB
     if position > 4_000_000 {
-        let _ = File::create(path);
-        position = 0;
+        match File::create(path) {
+            Ok(_) => position = 0,
+            // Position kept: resetting it would read the whole file again every cycle
+            Err(e) => {
+                static WARNED: std::sync::Once = std::sync::Once::new();
+                WARNED.call_once(|| eprintln!("vigie: cannot empty {path}: {e} (the DNS log keeps growing)"));
+            }
+        }
     }
     position
 }
