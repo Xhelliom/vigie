@@ -12,12 +12,12 @@ const PRIVATE: &str = "Name the private domains too. Only when the user explicit
 fn tools() -> Value {
     let s = |props: Value| json!({"type": "object", "properties": props, "additionalProperties": false});
     json!([
-        {"name": "overview", "description": "Router and network at a glance: system, links, uplink in use and backup uplinks (ping, traffic per day and per device), CAKE shapers, latency, services, devices online, watched targets that are down, recent problems.",
+        {"name": "overview", "description": "Router and network at a glance: system, links, uplink in use and backup uplinks (ping, traffic per day and per device, data plan: used, limit, seconds left at the current pace, blocked devices), CAKE shapers, latency, services, devices online, watched targets that are down, recent problems.",
          "inputSchema": s(json!({}))},
-        {"name": "events", "description": "Network event journal, newest first: watched targets going down/up (watch), devices leaving/returning (presence), Wi-Fi (dis)associations from the access points' syslog (wifi), mDNS services appearing/disappearing (mdns), link changes and drop/multicast spikes (link), DHCP address changes and conflicts (dhcp).",
+        {"name": "events", "description": "Network event journal, newest first: watched targets going down/up (watch), devices leaving/returning (presence), Wi-Fi (dis)associations from the access points' syslog (wifi), mDNS services appearing/disappearing (mdns), link changes and drop/multicast spikes (link), DHCP address changes and conflicts (dhcp), data plan of a backup uplink or share of a device at 80 % or used up (quota).",
          "inputSchema": s(json!({
             "since_minutes": {"type": "number", "description": "How far back (default 1440 = 24 h)."},
-            "kind": {"type": "string", "enum": ["watch", "presence", "wifi", "mdns", "link", "dhcp"]},
+            "kind": {"type": "string", "enum": ["watch", "presence", "wifi", "mdns", "link", "dhcp", "quota"]},
             "query": {"type": "string", "description": "Substring of the device/target name, MAC, IP or detail."},
             "problems_only": {"type": "boolean"},
             "limit": {"type": "integer", "description": "Default 100, at most 500."}}))},

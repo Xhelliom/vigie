@@ -335,13 +335,14 @@ const D = {
     chart_aria: "WAN traffic, peak ↓ {0} ↑ {1}", no_data: "No data yet",
     u_B: "B", u_K: "KiB", u_M: "MiB", u_G: "GiB",
     watched: "Watched", watched_help: "Ping and TCP ports every 30 s; bar: 24 h in 5 min steps.", journal: "Journal", mdns: "mDNS services", presence: "Presence",
-    ek_all: "All", ek_bad: "Problems", ek_watch: "Watch", ek_presence: "Presence", ek_wifi: "Wi-Fi", ek_mdns: "mDNS", ek_link: "Link", ek_dhcp: "DHCP",
+    ek_all: "All", ek_bad: "Problems", ek_watch: "Watch", ek_presence: "Presence", ek_wifi: "Wi-Fi", ek_mdns: "mDNS", ek_link: "Link", ek_dhcp: "DHCP", ek_quota: "Data plan",
     up_n: "{0} up of {1}", avail: "{0}% over 24 h", w_down_alert: "{0} does not answer", bad_hour: "{0} in the last hour", "w_problem": "network problem|network problems",
     no_watch: "No target: set services.vigie.watch", no_events: "No events", no_mdns: "No service seen", "w_cut": "cut|cuts", "w_drop": "drop|drops", day24: "24 h: {0}",
     "w_change": "change|changes", "w_event": "event|events", no_answer_port: "closed", seen_at: "seen {0}",
     priv_show: "Private domains hidden · show", priv_hide: "Private domains shown · hide", private_domains: "Private: {0}", "w_domain": "domain|domains",
     private_dest: "private destination",
     uplinks: "Internet uplinks", up_active: "in use", up_backup: "backup", on_backup: "Internet goes out through the backup uplink {0}",
+    q_used: "{0} of {1} used", q_left: "about {0} left at this pace", q_dev: "{0} {1} of {2}", q_blocked: "blocked", q_over: "over its limit", q_low: "Data plan of {0}: {1} of {2} used",
     up_ping: "ping {0} ms, {1}% lost over 1 h", up_usage: "today {0} · 30 d {1}", shaper: "shaper {0}", shaper_sub: "{0} · delay {1} ms (peak {2}) · {3} dropped",
   },
   fr: {
@@ -376,13 +377,14 @@ const D = {
     chart_aria: "Trafic WAN, pic ↓ {0} ↑ {1}", no_data: "Pas encore de données",
     u_B: "o", u_K: "Kio", u_M: "Mio", u_G: "Gio",
     watched: "Surveillés", watched_help: "Ping et ports TCP toutes les 30 s ; barre : 24 h par pas de 5 min.", journal: "Journal", mdns: "Services mDNS", presence: "Présence",
-    ek_all: "Tout", ek_bad: "Problèmes", ek_watch: "Surveillance", ek_presence: "Présence", ek_wifi: "Wi-Fi", ek_mdns: "mDNS", ek_link: "Lien", ek_dhcp: "DHCP",
+    ek_all: "Tout", ek_bad: "Problèmes", ek_watch: "Surveillance", ek_presence: "Présence", ek_wifi: "Wi-Fi", ek_mdns: "mDNS", ek_link: "Lien", ek_dhcp: "DHCP", ek_quota: "Forfait",
     up_n: "{0} en marche sur {1}", avail: "{0} % sur 24 h", w_down_alert: "{0} ne répond pas", bad_hour: "{0} dans l'heure", "w_problem": "problème réseau|problèmes réseau",
     no_watch: "Aucune cible : régler services.vigie.watch", no_events: "Aucun événement", no_mdns: "Aucun service vu", "w_cut": "coupure|coupures", "w_drop": "perte|pertes", day24: "24 h : {0}",
     "w_change": "changement|changements", "w_event": "événement|événements", no_answer_port: "fermé", seen_at: "vu à {0}",
     priv_show: "Domaines privés masqués · afficher", priv_hide: "Domaines privés affichés · masquer", private_domains: "Privé : {0}", "w_domain": "domaine|domaines",
     private_dest: "destination privée",
     uplinks: "Sorties Internet", up_active: "en service", up_backup: "secours", on_backup: "Internet sort par le lien de secours {0}",
+    q_used: "{0} sur {1} utilisés", q_left: "encore {0} environ à ce rythme", q_dev: "{0} {1} sur {2}", q_blocked: "bloqué", q_over: "limite dépassée", q_low: "Forfait de {0} : {1} sur {2} utilisés",
     up_ping: "ping {0} ms, {1} % perdus sur 1 h", up_usage: "aujourd'hui {0} · 30 j {1}", shaper: "régulateur {0}", shaper_sub: "{0} · délai {1} ms (pic {2}) · {3} jetés",
   },
 };
@@ -393,6 +395,9 @@ const FR_DETAIL = [
   [/^port (\d+) open again$/, "port $1 de nouveau ouvert"], [/^port (\d+) no longer answers$/, "le port $1 ne répond plus"],
   [/^(\S+) back on the network$/, "$1 de retour sur le réseau"], [/^(\S+) left the network$/, "$1 a quitté le réseau"],
   [/^(\S+) is answered by another MAC \((.*)\)$/, "$1 répond avec une autre MAC ($2)"],
+  [/^reached its data limit on (\S+)$/, "a atteint sa limite de données sur $1"],
+  [/^used 80% of its data limit on (\S+)$/, "a utilisé 80 % de sa limite de données sur $1"],
+  [/^back under its data limit on (\S+)$/, "repassé sous sa limite de données sur $1"],
   [/^Internet now goes out through (\S+) \(was (\S+)\)$/, "Internet sort maintenant par $1 (avant : $2)"],
   [/^link changed (\d+) time\(s\), now (\S+)(?: at (\d+) Mb\/s)?$/, (m, n, st, sp) => `le lien a changé ${n} fois, maintenant ${st}${sp ? ` à ${sp} Mb/s` : ""}`],
   [/^in 1 min: (\d+) multicast packets, (\d+) dropped, (\d+) missed$/, "en 1 min : $1 paquets multicast, $2 perdus, $3 ratés"],
@@ -421,6 +426,7 @@ const nb = n => n == null ? "–" : fmt(n);
 const pl = (n, k) => `${fmt(n)} ${plw(n, k)}`;
 const bytes = n => n == null ? "–" : n < 1024 ? fmt(n)+" "+t("u_B") : n < 1048576 ? fmt(n/1024,1)+" "+t("u_K") : n < 1073741824 ? fmt(n/1048576,1)+" "+t("u_M") : fmt(n/1073741824,2)+" "+t("u_G");
 const bps = n => n == null ? ["–", ""] : n*8 < 1e6 ? [fmt(n*8/1e3), "kb/s"] : [fmt(n*8/1e6,1), "Mb/s"];
+const plan = n => (n < 1e10 ? fmt(n/1e6) + " M" : fmt(n/1e9, 1) + " G") + (lang === "fr" ? "o" : "B"); // decimal, as operators count
 const rate = n => bps(n).join(" ");
 const timeStr = ts => new Date(ts*1000).toLocaleTimeString(LOC[lang]);
 const dateStr = ts => ts ? new Date(ts*1000).toLocaleDateString(LOC[lang], {day:"numeric", month:"short"}) : "";
@@ -428,6 +434,9 @@ const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;
 const dom = d => esc(d).replaceAll(".", ".<wbr>");
 const nm = n => n === "router" ? t("name_router") : n;
 const who = x => x.ip ? `<button type="button" class="who" data-ip="${esc(x.ip)}">${esc(nm(x.name) || x.ip)}</button>` : esc(nm(x.name) || "");
+// Data plan of an uplink: used, time left, then the devices (the ones at their limit first)
+const quota = q => [t("q_used", plan(q.used), plan(q.limit)) + (q.blocked ? `, ${t("q_blocked")}` : q.level > 1 ? `, ${t("q_over")}` : q.seconds_left ? `, ${t("q_left", q.seconds_left < 172800 ? `${fmt(q.seconds_left / 3600)} h` : `${fmt(q.seconds_left / 86400)} ${lang === "fr" ? "j" : "d"}`)}` : ""),
+  ...q.devices.filter(x => x.used >= 1e6).slice(0, 6).map(x => t("q_dev", who(x), plan(x.used), plan(x.limit)) + (x.level > 1 ? ` <span class="tag">${t(x.blocked ? "q_blocked" : "q_over")}</span>` : ""))];
 const domBtn = d => `<button type="button" class="who" data-d="${esc(d)}">${dom(d)}</button>`;
 const ipn = ip => ip ? ip.split(".").reduce((a, c) => a * 256 + +c, 0) : 0;
 // UI preferences, kept in the browser (never blocking); the search box is not saved
@@ -633,6 +642,7 @@ function alerts(e) {
   if (down.length) al.push([0, t(down.length > 1 ? "svc_downN" : "svc_down1", down.map(x => esc(x.name)).join(", ")), "alerts-p"]);
   if (e.uplink && e.uplink !== e.wan) al.push([1, t("on_backup", esc(e.uplink)), "networks-p"]);
   else if (w.state && w.state !== "up") al.push([0, t("wan_down", esc(e.wan)), "traffic"]);
+  for (const u of e.uplinks || []) if (u.active && u.quota && u.quota.level) al.push([u.quota.level > 1 ? 0 : 1, t("q_low", esc(u.name), plan(u.quota.used), plan(u.quota.limit)), "networks-p"]);
   const net = health.latencies.filter(x => x.name === "Internet");
   if (net.length && net.every(x => x.ms == null)) al.push([0, t("net_noping"), "alerts-p"]);
   const m = e.dns.threats;
@@ -740,7 +750,7 @@ function render() {
     const l = e.interfaces[u.name] || {}, pg = u.ping, tot = x => bytes(x.rx + x.tx);
     return {a: `<i class="pt ${l.state !== "up" ? (u.active ? "ko" : "") : pg && pg.ms == null ? "att" : "ok"}"></i>${esc(u.name)}${u.active ? ` <span class="tag">${t("up_active")}</span>` : u.backup ? ` <span class="muted">${t("up_backup")}</span>` : ""}`,
       sub: [pg ? t("up_ping", pg.avg_1h == null ? "–" : fmt(pg.avg_1h), fmt(pg.loss_1h * 100)) : "", u.today ? t("up_usage", tot(u.today), tot(u.days_30)) : "",
-        (u.devices || []).slice(0, 5).map(x => `${who(x)} ${bytes(x.bytes)}`).join(", ")].filter(Boolean).join("<br>"),
+        ...(u.quota ? quota(u.quota) : [(u.devices || []).slice(0, 5).map(x => `${who(x)} ${bytes(x.bytes)}`).join(", ")])].filter(Boolean).join("<br>"),
       v: l.state === "up" ? `↓ ${rate(l.rx)} ↑ ${rate(l.tx)}` : t("down"), wrap: 1, t: u.name};
   }), ...sh.map(x => ({a: esc(t("shaper", x.dev)), sub: t("shaper_sub", bits(x.rate * 8), fmt(x.delay_ms, 1), fmt(x.peak_ms), fmt(x.drops)), v: bytes(x.bytes), wrap: 1, t: x.dev}))], t("nothing"), 1);
 
@@ -787,7 +797,7 @@ function renderLife(e) {
     return {a: `<i class="pt ${w.up ? "ok" : w.up === false ? "ko" : ""}"></i>${esc(w.name)}`, sub: `<span class="mono">${esc(w.ip)}</span> · ${ports}ping ${ms}${strip(w.strip)}`,
       v: w.availability_24h != null ? t("avail", fmt(w.availability_24h * 100, w.availability_24h < 1 ? 1 : 0)) : "", t: `${w.name} ${w.ip}`};
   }), t("no_watch"));
-  const kinds = ["all", "bad", "watch", "presence", "wifi", "mdns", "link", "dhcp"];
+  const kinds = ["all", "bad", "watch", "presence", "wifi", "mdns", "link", "dhcp", "quota"];
   if (!kinds.includes(ui.ek)) ui.ek = "all";
   put("ekinds", kinds.map(k => `<button data-ek="${k}" aria-pressed="${ui.ek === k}">${t("ek_" + k)}</button>`).join(""));
   const evs = EV.filter(x => ui.ek === "all" || (ui.ek === "bad" ? x.bad : x.kind === ui.ek));

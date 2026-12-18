@@ -30,7 +30,7 @@ const DROPS_PER_MIN: u64 = 500;
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Ev {
     pub ts: f64,
-    pub kind: String,    // watch, presence, wifi, mdns, link, dhcp
+    pub kind: String,    // watch, presence, wifi, mdns, link, dhcp, quota
     pub key: String,     // what it is about: MAC, IP, target or interface name
     pub subject: String, // display name
     pub detail: String,

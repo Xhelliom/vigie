@@ -87,6 +87,15 @@ in
         default route, journals each change, pings through each of them, and keeps their traffic per day and per device for 31 days.
       '';
     };
+    quotas = lib.mkOption {
+      type = lib.types.str;
+      default = "";
+      example = "/run/uplink-quotas";
+      description = ''
+        Directory where another tool writes the data plan of each backup uplink, as `<interface>.json` (format in the README), at
+        least every 10 min. Vigie shows what is left, for how long, and the devices at their limit; it never blocks anything. Empty: off.
+      '';
+    };
     watch = lib.mkOption {
       type = lib.types.attrsOf lib.types.str;
       default = { };
@@ -148,6 +157,7 @@ in
         VIGIE_PUBLIC_DOMAINS = lib.concatStringsSep " " cfg.publicDomains;
         VIGIE_PRIVACY = if cfg.privacy then "1" else "0";
         VIGIE_UPLINKS = lib.concatStringsSep " " cfg.uplinks;
+        VIGIE_QUOTAS = cfg.quotas;
         VIGIE_NAMES = lib.concatStringsSep " " (lib.mapAttrsToList (ip: name: "${ip}=${name}") (autoNames // cfg.names));
         VIGIE_WATCH = lib.concatStringsSep " " (lib.mapAttrsToList (name: target: "${name}=${target}") cfg.watch);
         VIGIE_MDNS = if cfg.mdns then "1" else "0";
