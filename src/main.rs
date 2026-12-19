@@ -49,6 +49,7 @@ struct Config {
     known: Vec<String>,            // "expected" domain suffixes, kept apart from the ranking
     names: HashMap<String, String>, // ip -> name, fallback when the DHCP lease has none
     uplinks: Vec<String>,          // backup uplinks (second line, tethered phone...), besides the WAN
+    quotas: String,                // directory of `<uplink>.json` (data plan, written by another tool), empty: off
     public: Vec<String>,           // domain suffixes that stay visible in privacy mode
     privacy: bool,                 // hide the other domains unless asked
 }
@@ -94,6 +95,7 @@ fn cfg() -> &'static Config {
         known: env("VIGIE_KNOWN_DOMAINS", NTP).split_whitespace().map(|d| d.trim_matches('.').to_lowercase()).collect(),
         names: parse_names(&env("VIGIE_NAMES", "")),
         uplinks: env("VIGIE_UPLINKS", "").split_whitespace().filter(|u| *u != env("VIGIE_WAN", "enp1s0")).map(String::from).collect(),
+        quotas: env("VIGIE_QUOTAS", ""),
         public: format!("{INFRA} {}", env("VIGIE_PUBLIC_DOMAINS", "")).split_whitespace().map(|d| d.trim_matches('.').to_lowercase()).collect(),
         privacy: env("VIGIE_PRIVACY", "1") != "0",
     })
@@ -197,6 +199,68 @@ struct UsageDay {
     devices: HashMap<String, u64>,
 }
 
+/// Data plan of a backup uplink or share of one device, in bytes. Vigie only displays it: another tool counts and blocks.
+#[derive(Deserialize, Default)]
+struct Quota {
+    used: u64,
+    limit: u64,
+    #[serde(default)]
+    blocked: bool,
+    #[serde(default)]
+    devices: HashMap<String, Quota>,
+}
+
+impl Quota {
+    /// 0: fine, 1: 80 % used, 2: limit reached (or blocked).
+    fn level(&self) -> u8 {
+        if self.blocked || self.used >= self.limit { 2 } else if self.used as f64 >= self.limit as f64 * 0.8 { 1 } else { 0 }
+    }
+}
+
+#[derive(Default)]
+struct QuotaState {
+    last: Option<Quota>,        // None: no file, unreadable, or not refreshed any more
+    prev_used: Option<u64>,
+    pace: VecDeque<u64>,        // bytes used per 30 s while the uplink is the way out, <= PTS_LAT points (1 h)
+    levels: HashMap<String, u8>, // "" (the plan) or device IP -> last level, for the journal
+}
+
+impl QuotaState {
+    /// Takes a new reading -> the levels that changed, as (device IP or "", old, new). The first reading is silent.
+    fn update(&mut self, q: Quota, active: bool) -> Vec<(String, u8, u8)> {
+        match self.prev_used.replace(q.used) {
+            Some(p) if q.used < p => self.pace.clear(), // new billing period
+            Some(p) if active => push_capped(&mut self.pace, q.used - p, PTS_LAT),
+            _ => {}
+        }
+        let first = self.levels.is_empty();
+        let levels: HashMap<String, u8> = std::iter::once((String::new(), q.level())).chain(q.devices.iter().map(|(ip, d)| (ip.clone(), d.level()))).collect();
+        let mut changed: Vec<_> = levels.iter().map(|(k, &l)| (k.clone(), self.levels.get(k).copied().unwrap_or(0), l)).filter(|&(_, a, b)| !first && a != b).collect();
+        changed.sort();
+        self.levels = levels;
+        self.last = Some(q);
+        changed
+    }
+    /// Seconds before the plan runs out at the pace of the last hour of use; None below 10 min of readings.
+    fn seconds_left(&self) -> Option<f64> {
+        let (q, sum) = (self.last.as_ref()?, self.pace.iter().sum::<u64>());
+        (self.pace.len() >= 20 && sum > 0).then(|| q.limit.saturating_sub(q.used) as f64 * self.pace.len() as f64 * 30.0 / sum as f64)
+    }
+}
+
+/// `<dir>/<uplink>.json`, unless it is older than 10 min (the tool that writes it has stopped: the figures would mislead).
+fn read_quota(uplink: &str) -> Option<Quota> {
+    if cfg().quotas.is_empty() {
+        return None;
+    }
+    let p = format!("{}/{uplink}.json", cfg().quotas);
+    let age = fs::metadata(&p).ok()?.modified().ok()?.elapsed().unwrap_or_default();
+    if age > Duration::from_secs(600) {
+        return None;
+    }
+    serde_json::from_slice(&fs::read(&p).ok()?).ok()
+}
+
 /// The bucket of `day` (the last one), created if needed; 31 days kept.
 fn usage_day(days: &mut VecDeque<UsageDay>, day: u64) -> &mut UsageDay {
     if days.back().is_none_or(|d| d.day != day) {
@@ -228,6 +292,7 @@ struct State {
     lat_hist: Vec<(String, String, VecDeque<Option<f32>>)>,  // (name, target, ms) every 30 s, <= 8 probes x 120 points (1 h)
     uplink: Option<String>,                                  // interface of the default route (lowest metric)
     usage: HashMap<String, VecDeque<UsageDay>>,              // backup uplink -> its last 31 days
+    quotas: HashMap<String, QuotaState>,                     // backup uplink -> its data plan
     shapers: Vec<Value>,                                     // CAKE qdiscs (`tc`), refreshed every 30 s
 }
 
@@ -838,6 +903,7 @@ fn probes() {
         let services = cfg().services.iter().enumerate()
             .map(|(i, s)| (s.clone(), states.get(i).cloned().unwrap_or_else(|| "unknown".into())))
             .collect();
+        let quotas: Vec<_> = cfg().uplinks.iter().map(|u| (u, read_quota(u))).collect();
         let addresses = interface_addresses();
         let addresses6 = interface_addresses6();
         let v6_prefix = Command::new("ip").args(["-6", "route", "show", "type", "unreachable"]).stderr(Stdio::null()).output()
@@ -860,6 +926,20 @@ fn probes() {
                         journal::jlock().push("link", &new, &new, format!("Internet now goes out through {new} (was {old})"), new != cfg().wan);
                     }
                     e.uplink = Some(new);
+                }
+            }
+            for (u, q) in quotas {
+                let active = e.uplink.as_ref() == Some(u);
+                let s = e.quotas.entry(u.clone()).or_default();
+                let Some(q) = q else { s.last = None; continue };
+                for (ip, old, new) in s.update(q, active) {
+                    let (key, subject) = if ip.is_empty() { (u.clone(), u.clone()) } else { (ip.clone(), name_of(&e, &ip).unwrap_or(ip)) };
+                    let what = match new {
+                        2 => "reached its data limit",
+                        1 if old < 1 => "used 80% of its data limit",
+                        _ => "back under its data limit",
+                    };
+                    journal::jlock().push("quota", &key, &subject, format!("{what} on {u}"), new > old);
                 }
             }
             e.shapers = shapers;
@@ -1281,6 +1361,12 @@ fn status(reveal: bool) -> Value {
             o["today"] = json!({"rx": today.0, "tx": today.1});
             o["days_30"] = json!({"rx": month.0, "tx": month.1});
             o["devices"] = per_device.iter().take(10).map(|&(ip, b)| json!({"ip": ip, "name": name(ip), "bytes": b})).collect();
+        }
+        if let Some((s, q)) = e.quotas.get(u).and_then(|s| Some((s, s.last.as_ref()?))) {
+            let mut devices: Vec<_> = q.devices.iter().collect();
+            devices.sort_by(|a, b| b.1.level().cmp(&a.1.level()).then(b.1.used.cmp(&a.1.used)).then(a.0.cmp(b.0)));
+            o["quota"] = json!({"used": q.used, "limit": q.limit, "blocked": q.blocked, "level": q.level(), "seconds_left": s.seconds_left(),
+                "devices": devices.iter().take(20).map(|(ip, d)| json!({"ip": ip, "name": name(ip), "used": d.used, "limit": d.limit, "blocked": d.blocked, "level": d.level()})).collect::<Vec<_>>()});
         }
         o
     }).collect();
@@ -1704,6 +1790,29 @@ mod tests {
         let st = status(false);
         assert_eq!(st["privacy"], json!({"enabled": true, "revealed": false}));
         assert!(st["dns"]["private"]["n"].is_u64() && st["uplinks"].as_array().is_some_and(|u| u.is_empty()));
+    }
+
+    #[test]
+    fn quotas() {
+        let q = |used: u64, dev: u64, blocked: bool| serde_json::from_value::<Quota>(json!({"used": used, "limit": 1000,
+            "devices": {"192.0.2.5": {"used": dev, "limit": 100, "blocked": blocked}}})).expect("quota");
+        let dev = |a, b| ("192.0.2.5".to_string(), a, b);
+        let mut s = QuotaState::default();
+        assert!(s.update(q(850, 90, false), true).is_empty()); // first reading: silent even above 80 %
+        assert_eq!(s.update(q(860, 100, true), true), vec![dev(1, 2)]);
+        assert!(s.update(q(860, 100, true), true).is_empty());
+        assert_eq!(s.update(q(1000, 50, false), true), vec![(String::new(), 1, 2), dev(2, 0)]);
+        // new period: the pace restarts, and only counts the time in use
+        s.update(q(0, 0, false), true);
+        assert_eq!((s.pace.len(), s.seconds_left()), (0, None));
+        for i in 1..=20 {
+            s.update(q(i * 10, 0, false), true);
+        }
+        assert_eq!(s.seconds_left(), Some(2400.0)); // 800 left, 10 per 30 s
+        s.update(q(200, 0, false), false);
+        assert_eq!(s.pace.len(), 20);
+        assert!(serde_json::from_str::<Quota>(r#"{"used": -1, "limit": 5}"#).is_err());
+        assert!(read_quota("wwan0").is_none());
     }
 
     #[test]

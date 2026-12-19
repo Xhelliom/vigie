@@ -51,6 +51,7 @@ services.vigie = {
   # privacy = true;  # default: the domains that say what someone visits are counted, not named
   # publicDomains = [ "example-cdn.example" ];  # may be named, on top of knownDomains and the built-in infrastructure list
   # uplinks = [ "wwan0" "usb0" ];  # backup uplinks besides wan: active one, pings, traffic per day and per device
+  # quotas = "/run/uplink-quotas";  # their data plans, written there by another tool
   # Names per IP, in addition to those derived from dnsmasq (dhcp-host "mac,ip,name", host-record "name,ip")
   # names = { "192.0.2.10" = "nas"; };
   # dhcp = [ "lan,192.168.1.100,192.168.1.199" ];  # default: derived from services.dnsmasq.settings.dhcp-range
@@ -74,6 +75,7 @@ services.vigie = {
 | `privacy` | `true` | privacy mode (see below) |
 | `publicDomains` | `[ ]` | suffixes that may be named in privacy mode, besides `knownDomains` and the built-in list |
 | `uplinks` | `[ ]` | backup uplink interfaces besides `wan` (see below) |
+| `quotas` | `""` (off) | directory of the data plans of the backup uplinks (see below) |
 | `names` | `{ }` | fallback names per IP |
 | `watch` | `{ }` | targets `name = "ip[:port,port]"` checked every 30 s (at most 32, 8 ports each) |
 | `mdns` | `true` | follow mDNS services (UDP 5353) |
@@ -98,7 +100,7 @@ Everything is read-only, unauthenticated, and nothing spawns a process per reque
 | `GET /api/status` | full status (see below) |
 | `GET /api/history?p=1h\|24h\|30d` | `{"end","step","unit","rx":[…],"tx":[…]}`: WAN throughput, oldest first, `end` = time of the last point. `1h`: 5 s step, in B/s, with `latencies` (`[{"name","target","ms":[…]}]`, 30 s step, `null` = no answer); `24h`: per-minute averages, in B/s; `30d`: vnstat daily totals, in bytes. Invalid `p`: 400 |
 | `GET /api/domain?d=…` | card of a domain and its subdomains over 24 h: `{"domain","queries_24h","first_seen","clients":[{ip,name,n}…20],"subs":[[d,n]…20],"per_hour":[24]}`. `d`: 1 to 253 characters `[a-z0-9._-]`, otherwise 400 |
-| `GET /api/events?since=&kind=&q=&bad=1&limit=` | journal, newest first: `[{"ts","kind","key","subject","detail","bad"}]`; `kind` among `watch presence wifi mdns link dhcp` |
+| `GET /api/events?since=&kind=&q=&bad=1&limit=` | journal, newest first: `[{"ts","kind","key","subject","detail","bad"}]`; `kind` among `watch presence wifi mdns link dhcp quota` |
 | `GET /api/watch` | watched targets: state, ping, ports, `availability_24h`, `strip` (288 buckets of 5 min: 1 fine, 0 a failure, null unknown) |
 | `GET /api/mdns` | mDNS services: `instance`, `stype`, `name` (TXT `fn`), `host`, `ip`, `port`, `first_seen`, `last_seen` |
 | `GET /api/links` | per interface: carrier changes, drops, missed, errors, multicast over 24 h, and the last hour per minute |
@@ -140,6 +142,21 @@ With `uplinks` set, `/api/status` also carries `uplink` (the interface of the de
 - Totals come from the interface counters. Per-device figures are sampled from live connections every 5 s while the backup uplink is
   the way out: the last seconds of a flow are missed, so they add up to a little less than the total.
 
+### Data plans
+
+Vigie does not count a billing period nor block anybody, but it can show what a tool of yours (a firewall script...) does. With `quotas`
+set to a directory, it reads `<interface>.json` there every 30 s:
+
+```json
+{"used": 749000000, "limit": 900000000, "blocked": false,
+ "devices": {"192.0.2.38": {"used": 401000000, "limit": 400000000, "blocked": true}}}
+```
+
+Bytes; `blocked` and `devices` are optional. Write it atomically (`mv`) and at least every 10 min, changed or not: an older file is
+ignored. The uplink then has `quota{used,limit,blocked,level,seconds_left,devices[]}` in `/api/status`: `level` is 0, 1 (80 % used) or 2
+(used up or blocked), `seconds_left` follows the pace of the last hour the uplink was in use (`null` until 10 min of it are known).
+Level changes go to the journal (kind `quota`).
+
 `shapers[]` lists the CAKE qdiscs found by `tc` (any interface, no option needed): `dev`, `rate` (B/s), `bytes`, `drops`, `backlog`,
 `delay_ms` and `peak_ms` (worst tin).
 
@@ -163,6 +180,7 @@ Memory added: WAN series of 720 points (5 s) + 1440 points (minute) + 120 latenc
 | `VIGIE_PRIVACY` | `1` | `0` turns the privacy mode off |
 | `VIGIE_PUBLIC_DOMAINS` | none | suffixes that may be named in privacy mode, space-separated |
 | `VIGIE_UPLINKS` | none | backup uplink interfaces, space-separated |
+| `VIGIE_QUOTAS` | none (off) | directory of the data plans, `<uplink>.json` |
 | `VIGIE_NAMES` | none (the module derives them from dnsmasq) | fallback names `ip=name`, space-separated |
 | `STATE_DIRECTORY` | `/var/lib/vigie` | state directory (provided by systemd) |
 
