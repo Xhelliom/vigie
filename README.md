@@ -12,7 +12,7 @@ Vigie does no authentication: restrict access to the port with the router's fire
 - `/sys/class/net`: interface state and counters
 - `vnstat --json`: WAN throughput history
 - `/proc/net/nf_conntrack`: tracked connections
-- dnsmasq log `/run/dnsmasq/requetes.log` (`log-queries=extra`; truncated by vigie beyond 4 MB)
+- dnsmasq log `/run/dnsmasq/requetes.log` (`log-queries=extra`; truncated by vigie beyond 4 MB). Under systemd confinement vigie only keeps write access while that directory is not recreated: set `RuntimeDirectoryPreserve=yes` on dnsmasq, and cap the file size on the router side too, so that nothing depends on vigie running
 - DHCP leases `/var/lib/dnsmasq/dnsmasq.leases`
 - blocklists `<lists>/{threats.hosts,ads.hosts,ip.txt}` (dnsmasq must load `threats.hosts` and `ads.hosts` as hosts files: the file name in the log is what classifies a block)
 - `/proc/net/arp`: devices present right now, and static addresses (present without a DHCP lease)
